@@ -114,7 +114,7 @@ sh stop-vm.sh
 | Wi-Fi 硬件虚拟化 | ✅ `mac80211_hwsim` 虚拟网卡（`wlan0`）+ 笔自带的 nl80211 栈（`wpa_supplicant`/`wifi-manager`）；`wlan1` 上是可扫描/可关联的虚拟热点 `Youdao-VM`，并带转发+NAT 上行（见"无线"） |
 | 蓝牙硬件虚拟化 | ⏳ 客机内虚拟 HCI（`hci_uart` + 宿主 `bt-hci-emu.py`）；控制台可上电/有界扫描，能触发模拟设备；**不是电脑蓝牙**，连接真实设备需 USB 直通 |
 | 跳过激活（开发凭证） | ✅ `S00license` 开机写入 `/userdata/cfg/license`，app 直接进桌面（见"激活与凭证恢复"） |
-| 电池/电源 | ✅ `S00battery` 用 tmpfs 发布健康电量，修掉进桌面后约一分钟的"低电量关机"（见"电源"） |
+| 电池/电源 | ✅ `S00battery` 用 tmpfs 发布健康电量（含 `battery/temp`），修掉进桌面后约一分钟的"低电量关机"；`dpctl battery` 可读写（见"电源"） |
 | 崩溃日志清理 | ✅ `S00corelog` 开机把 `/userdisk/corefile` 裁到最新 500 个，并常驻 janitor 每 10 分钟再裁（防状态盘被堆满导致点击失效） |
 
 ## 开发与调试（dpctl）
@@ -264,17 +264,161 @@ hciconfig                        # 垫片输出 hci0
 
 固件的电量来自 `/sys/class/power_supply/{battery,ac,usb,charger}`：`hal-battery` 经
 `libydhal_devices.so` 读这些文件，再用 ubus 发布给 app（`YUbusSender`）。VM 没有 PMIC，
-该目录是空的，于是电量被读成 0%，app 进桌面约一分钟后弹"低电量即将关机"并真的关机——
-每次开机只有一分钟寿命。`S00battery` 钩子用 tmpfs 覆盖 `/sys/class/power_supply`，
-写一份健康电量（80%、4.2V、`Discharging`、AC/USB/充电器均未接入），读数从此正常。
+该目录是空的；app 读不到容量时按 0% 处理——但“目录不存在 → 读到 0%”目前只是**推断**，
+没有在所有机型上实测（见下）。`S00battery` 钩子用 tmpfs 覆盖 `/sys/class/power_supply`，
+写一份健康电量：`battery/{capacity=80,voltage_now=4200000,status=Discharging,
+health=Good,temp=340}`，`ac/usb/charger` 的 `online` 都是 0、`charger/status=Discharging`；
+读数从此正常。
+
+**0% 行为的已验证范围**：
+
+- **p5 3.5.0**：sysfs 存在且 `capacity=0` 时，app 打印 `battery capacity is zero`，
+  随后 `youdao_safe_powerdown` 真正关机。串口留档
+  `vm/scratch/battery-exp/p5-zero-poweroff-serial.log`：`battery capacity is zero` 在
+  **L1291**，`The system is going down NOW!` 在 **L1350**，`reboot: Power down` 在
+  **L1361**（内核时间 141.025167 s）。**开关机依赖 ubus 事件**：`--capacity 0
+  --no-event` 后观察 90 秒未关机；随后默认事件再发一次 0% 立即关机（同一次冷启动的
+  串口留档 `vm/scratch/battery-exp/p5-zero-noevent-serial.log`：L1300 / L1363 /
+  L1372 / L1374，内核时间 236.908872 s）。六次冷启动实验中的 E6 又验证了**第一个事件**：冷启动后
+  直接发 `--capacity 0`（默认事件，AC/USB off），10 秒内关机；
+  `vm/scratch/battery-exp/p5-zero-first-event-serial.log`：`battery capacity is zero`
+  在 L1275，`The system is going down NOW!` 在 L1338，`Requesting system poweroff` 在
+  L1347，`reboot: Power down` 在 L1349（内核 uptime 85.4 s；事件发出后约 10 秒内关机）。
+  所以 0% 关机不要求先有
+  其他事件，首个事件即可触发。另一次 `set 0` 的命令记录未归档，无法确认它是否为
+  冷启动后的第一个事件：**未记录**（串口只能看到 safe_powerdown 与 3 秒后的关机）。
+- **a6pro 4.7.4**：sysfs 存在且 `capacity=0`（发不发事件）时，**未观察到关机**；
+  该机型未找到 `youdao_safe_powerdown`（`command -v` 无输出、`find /` 0 命中）。
+- **sysfs 目录不存在**：在 p5 3.5.0 上，用启动钩子卸掉 `/sys/class/power_supply`
+  后冷启动，观察 230 秒：**未关机、无低电量弹窗**。
+
+该说法最初记录时对应的固件/包未能确认（该仓库首个提交 `aee2e17` 未注明）；
+已在 p5 3.5.0、a6pro 4.7.4 上均未复现。
 
 ```bat
-python scripts\dpctl.py sh -c "cat /sys/class/power_supply/battery/capacity"
-:: 80
+python scripts\dpctl.py battery                    :: 看当前状态
+python scripts\dpctl.py battery set --capacity 15 --status Charging --ac on
+python scripts\dpctl.py battery preset low         :: low / full / charging / critical
 ```
+
+`dpctl battery` **仅对启用了 S00battery 的包可用**（`pack.toml` 里 `[adapt] battery = true`；
+当前 `packs/` 下的 10 个包都启用了）。没有启用的包会提示先检查 `[adapt] battery`
+或重建 initrd。
+
+`battery set` 只改你给的字段（其余沿用当前值）。电压规则：只有给了 `--capacity`
+而省略 `--voltage` 时，才按 `3400000 + capacity * 8000` 推算并在输出里标出；
+只给 `--status`/`--ac` 时保持当前电压，当前电压读不回来时才退回推算。这条映射是
+经验值，非固件定义；冷启动默认的 80% / 4200000 不在映射上（S00battery 写死）。
+`--ac on/off` 会同时写 `ac`、`usb`、`charger` 三条 `online`；`charger/status` 与
+`battery/status` 跟随（显式 `--status` 优先）。
+
+| preset | capacity | voltage_now | status | ac | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| low | 15 | 3520000 | Discharging | off | 放电红 |
+| charging | 50 | 3800000 | Charging | on | 绿色 + 闪电 |
+| full | 100 | 4200000 | Full | on | 白色满格；p5 控制中心只有 Charging 画闪电 |
+| critical | 5 | 3440000 | Discharging | off | 红色短条 |
+
+默认会发
+`ubus send uevent.power_supply.status`（payload 的 `temperature` 取 `battery/temp`
+的当前值），`--no-event` 跳过；发送失败只告警。写完会读回比对，不一致直接报错。
+SSH 断了会自动落到串口，两条通道都能用。
 
 数值是静态的：插拔充电器不会改变它，`safe_powerdown` / `system_power_off` 这类脚本
 读到的也是这份值。
+
+**a6pro 4.7.4 实测（以下验证仅在 a6pro 上做过）**：app 在启动时读一次电池（日志里是
+`info charger insert N`）；运行中 `battery set`（默认发事件）也会被 app 的适配层收到——
+`vm-miniapp.log` / `YD_PEN_APP.log` 出现
+`[YBatteryAdapter] onBatteryChangedInfo:{"status":...}` 与 JS 的
+`this.batteryInfoChange`。对照：同一档位加 `--no-event` 时没有这两条日志
+（0% 档，等 65 s）。
+
+在**桌面、查词翻译、语音助手、设置、关于**五页做 80% 与 5% 目视对比，
+**这五页未观察到电量 UI**（没有百分比、电量图标、低电量弹窗）。但**下拉控制中心**
+（a6pro 屏幕 560x170，从顶部 `y=0` 拉到 `y=100`，30 步）右上角有**电池图标、无百分比**：
+80% 为白色填充，5% 为红色短条；把容量从 80% 改成 5% 后图标会变红（重开控制中心
+确认）。运行中把容量依次改成 20/10/5/0（默认发事件、每档等 70 s）时，五页没有
+可见变化；控制中心的刷新行为见上面的图标对比。
+
+**p5 3.5.0 实测（仅 p5 上验证）**：控制中心（从顶部灰栏
+`y≈60` 下拉最稳；`y≈110` 偶尔不起作用）右上角有**电量图标 + 百分比**。运行中 `battery set`（默认发事件）
+会让它实时变化：80→50→25→19→15→10→5；`<20%` 且 `status=Discharging` 时图标变红，
+`Charging`/`Full` 不红（`Charging` 为绿色 + 闪电，`Full` 为白色满格、无闪电）；
+`--capacity 50 --status Charging --ac on` 显示**绿色电池 + 闪电**（只给 `--ac on`、
+`status` 仍为 `Discharging` 时不会出现充电标记）。对照：同一档 `--no-event`
+时界面停在旧值（35% 不发事件仍是 50%，再发一次事件立刻变 35%），这与“UI 依赖 ubus
+事件”一致；**未观察到自动刷新**，但“C++ 侧完全不轮询 sysfs”是从 20–70 秒不更新推断的，
+未直接抓调用栈。p5 的日志里**未见** `onBatteryChangedInfo`，
+但 UI 随事件变化已由控制中心截图证明。0% 在该机型上会走
+`youdao_safe_powerdown` **真正关机**（串口：
+`battery capacity is zero, youdao_safe_powerdown!` → `The system is going down NOW!`
+→ `Requesting system poweroff` → `reboot: Power down`）。低电量提示（“当前电量较低，请及时充电”+“确定”）的复现矩阵（p5 3.5.0；事件一律默认
+发送，AC/USB off；每次实验前冷启动，等首页可见后才开始）：
+
+表里的 E1–E6 是**同一轮六次冷启动的实验编号**（按顺序记录，各自独立冷启动），
+下文按编号引用。
+
+| # | 页面 | 序列（第几个事件） | 结果 | 时间（宿主机） | 截图 |
+| --- | --- | --- | --- | --- | --- |
+| E1 | 设置 | 80(1) → 19(2)，各等 40 s | 无 | 23:03–23:04 | `e1-10/11` |
+| E2 | 设置 | 19(1) → 等 40 s → 15(2) → 等 40 s | 无 | 23:13–23:15 | `e2-10/12/13` |
+| E3 | 首页 | 80(1) → 19(2) → 等 40 s | 无 | 23:17–23:18 | `e3-10/11` |
+| E4 | 设置（控制中心开→关） | 25→19（开着，无）；80→9（开着，无）；关控制中心后出现（触发它的事件未确定）；确定；80→12 无、80→9 无、80→7 无、80→4 出现 | 见左 | 23:05–23:10 | `e4-02`…`e4-16` |
+| E5a | 设置 | 25(1) → 19(2)，实际间隔约 10 s | 出现（<10 s） | 23:23 | `e5a-10` |
+| E5b | 蓝牙配置页 | 25(1) → 19(2)，间隔 31 s | 出现（<10 s） | 23:28 | `e5b-10` |
+| E6 | 首页 | 0(1) | 关机（内核 uptime 85.4 s；事件后约 10 秒内） | 23:30 | `p5-zero-first-event-serial.log` |
+
+- **直降 25→19：2 次独立冷启动 2 次出现（E5a、E5b）；另有一次逐档下降到 19 时出现
+  （逐档多次发事件的那次冷启动）；80→19 直降 4 次未出现。** 25→19 的间隔 10 s 和 31 s 都可以，不要求“约 30 秒”。
+- 直降 19（80→19，等 40–60 s）在设置页、首页、以及“第一个事件 80、第二个事件 19”三种
+  场景都没有出现；先 19 后 15 也没有出现。所以**不是“冷启动第一个事件被吞”**：E1 的
+  第二个事件 19 同样不弹。
+- 弹窗至少出现在设置页和蓝牙配置页（E4/E5b）；首页只测过不触发的序列（E3），
+  **未观察到首页弹窗**。控制中心打开时弹窗会推迟到关闭控制中心后显示（E4 一次观察）：
+  **它出现在关闭控制中心后，触发它的事件未确定**（关闭前发过多个事件）。
+- 与现象一致的假说：首个提示要求从 ≥20 小步降到 19（25→19 可以，80→19 不行，19→15
+  没有跨 20）；弹一次后阈值下移，19 之后 9、4 各一次，9 之后 12/9/7 都不弹、4 弹
+  （逐档多次发事件的那次冷启动 + E4）。**“19→9→4”只是与观测一致的推测，机制未证实**——QuickJS 字节码
+  不可读，触发条件未定位。弹窗实现位于
+  `/etc/miniapp/resources/presetpkgs/8080222501178405.amr`（下拉菜单 1.4.0）的 QuickJS
+  字节码，字符串表含 `nextTipLowPowerValue`、`showSystemDialog` 与弹窗文案。弹窗出现的
+  那一档没有找到对应日志行。
+系统更新页在 80% 与
+25% 都停在“正在检测更新…”。30% 阈值文案来自**旧 x3s 2.8.65 的 QML**
+（包已删除，不可复现）；p5 上未验证。
+
+**x6pro 4.3.5 实测（仅 x6pro 上验证）**：首页未观察到电量 UI；
+**下拉控制中心**（960x480，从 `y≈107` 拉到 `y≈307`）右上角有**电池图标 + 百分比**：
+80% 显示 `80%`，5% 显示 `5%` 且图标左端变红；运行中改容量会实时变化。
+
+本节引用的 vm/scratch/...、vm/shots/... 截图与日志是作者本地的实验记录，不在仓库里。
+
+| 机型 / 固件 | 已验证现象 | 依据 |
+| --- | --- | --- |
+| p5 3.5.0 | 控制中心百分比随事件实时变；<20% 且放电时红（Charging 绿+闪电，Full 白无闪电）；0% 关机（首个事件也触发）；低电量弹窗：直降 25→19 在 2 次独立冷启动中 2 次出现，逐档降到 19 出现 1 次，80→19 直降 4 次未出现 | 本页实测；截图 `vm/scratch/battery-exp/b7-p5-*`、`b2*-*`、`a9-*`、`e1-*`…`e6-*`；串口 `p5-zero-poweroff-serial.log`、`p5-zero-first-event-serial.log` |
+| a6pro 4.7.4 | 五页无电量 UI；控制中心有电池图标（无百分比）；打开时**不重新读 sysfs**（20% `--no-event` 后重开仍显示 50%，app 内存值未变）；事件发出后图标通常会更新（一次观察到 5% → 80% 当场变白）；也至少有两次观察到图标停在旧值，重开控制中心后才显示新值（`c-a6-cc-after80.png` 就是这种情形）；刷新时机不稳定，以重开后的显示为准；0% 不关机 | 本页实测；截图 `vm/scratch/battery-exp/c-a6-*`（含 `c-a6-cc-after80.png` 旧值、`c-a6-cc-reopen80.png` 重开新值）、`b3-0*` |
+| x6pro 4.3.5 | 首页无电量 UI；控制中心有电池图标 + 百分比（80%/5%，5% 红） | 本页实测；截图 `vm/scratch/battery-exp/c-x6-*` |
+
+`capacity=0` 时日志会出现
+`YBatteryAdapterPrivate::onBatteryChangedInfo===echo "battery capacity is zero, youdao_safe_powerdown!"`，
+但在 a6pro 4.7.4 客机里**未找到** `youdao_safe_powerdown`（`command -v
+youdao_safe_powerdown` 无输出；`find / -name 'youdao_safe_powerdown*'` 0 命中，
+搜索范围覆盖 overlay 根、`/userdata`、`/userdisk` 等已挂载文件系统）；实测 70 s 后
+VM 仍在运行、未关机。所以“0% → safe_powerdown 关机”在 **a6pro 4.7.4 上未观察到**，
+在 **p5 3.5.0 上已实测成功**（见上）。
+
+需要让 app 重新做启动读取时：按 `S50vm-keys` 的做法 `killall -9 miniapp.real`，再
+
+```sh
+cd /oem/YoudaoDictPen/output
+LD_LIBRARY_PATH=/oem/YoudaoDictPen/output/libs:/etc/miniapp/jsapis:/etc/miniapp/messageknife \
+  setsid /usr/bin/miniapp >/userdata/applog/vm-miniapp.log 2>&1 < /dev/null &
+```
+
+起来后日志里有 `info charger insert N`。实测这样重启后偶发黑屏/旧帧（触摸也随之失效），
+但日志里的 `charger insert N` 不受影响；需要可交互画面时整机 `reboot` 更稳
+（注意冷启动会把 `S00battery` 重置回 80%，`battery set` 要在启动后再执行）。
 
 ### CPU 加速（无法使用 WHPX）
 - 本机 Windows 的 **WHPX 不支持 ARM64 客户机**（QEMU 的 WHPX 仅支持 x86 客户机），
@@ -339,8 +483,11 @@ python scripts\dpctl.py sh -c "cat /sys/class/power_supply/battery/capacity"
    各自装对应钩子、`hooks` 跑包自带脚本 —— 没声明的键一律不碰；
 8. `switch_root` 进入实机 `/sbin/init`（`/state` 会一并移入新根）。
 
-> 框架里没有任何机型分支：`grep -ri -e a6pro -e libfalcon -e pear` 在 `scripts/`
-> （除 `runtimes/` 的平台说明）与 `vmgui/` 代码里 0 命中。
+> 框架里**没有按机型分支的逻辑**（没有 `if 包名 == "a6pro"` 这类判断，行为都来自
+> 包的声明）：`grep -ri -e a6pro -e libfalcon -e pear` 会在注释、测试数据、
+> `vmgui/profiles/` 的 profile 名和历史实测记录里命中，这些是引用不是分支。
+> 例外只有两处写死的机型数据表：`scripts/restore_license.sh` 的型号→平台映射和
+> `vmgui/console/window.py` 的一条界面提示文字，详见本次收尾的列举。
 
 ### 可写性
 - 有状态盘时：根文件系统改动与 `/state`、`/userdata`（含软链 `/data`）**重启保留**。
