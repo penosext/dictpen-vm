@@ -414,6 +414,9 @@ echo 0           > /sys/class/power_supply/ac/online
 echo 0           > /sys/class/power_supply/usb/online
 echo 0           > /sys/class/power_supply/charger/online
 echo Discharging > /sys/class/power_supply/charger/status
+# temp 是 ueventmon 每次开机都要读的属性；缺了它 /data/applog/ueventmon.log
+# 会刷 "can't open .../battery/temp"，而 S00battery 之前从不写这一项。
+echo 340         > /sys/class/power_supply/battery/temp
 echo "S00battery: fake pack published (capacity 80%)" >/dev/kmsg
 BATEOF
 chmod +x $TARGET/etc/init.d/S00battery
