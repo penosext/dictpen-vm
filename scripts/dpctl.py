@@ -35,6 +35,7 @@ and you pick one at boot time.
   dpctl license            restore the activation license (see README)
   dpctl screenshot         save the pen's GUI to vm/screen.png
   dpctl tap X Y            click at (X, Y) on the pen's screen (touch injection)
+  dpctl battery            show / set / preset the fake battery (see README)
   dpctl status             show VM / port / adb state
   dpctl down               stop the VM
 
@@ -91,6 +92,7 @@ QEMU = _find_exe("DICTPEN_QEMU",
 QEMU_IMG = _find_exe("DICTPEN_QEMU_IMG",
                      ["tools/msys2/ucrt64/bin/qemu-img.exe"], ["qemu-img"])
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import batterylib                                # noqa: E402  电池 sysfs 的纯逻辑
 import packlib                                   # noqa: E402  固件包（packs/）
 import runtimes                                  # noqa: E402  可插拔 boot backend
 from packlib import PackError                    # noqa: E402
@@ -2543,6 +2545,90 @@ def cmd_tap(args):
 
 
 # --------------------------------------------------------------------------- #
+def cmd_battery(args):
+    """读/写 guest 里的假电池（S00battery 造的 /sys/class/power_supply）。
+
+    只在已实测的机型上验证过（机型/版本见 README《电源》）。app 启动时读一次；
+    运行中默认发事件会被 app 适配层记录（onBatteryChangedInfo / batteryInfoChange），
+    但部分机型的可见页面没有电量 UI。
+    所有读写都走 `guest_run`：SSH 断了自动落串口。
+    """
+    base = "/sys/class/power_supply"
+    action = getattr(args, "battery_cmd", None) or "show"
+
+    rc, out = guest_run(batterylib.read_script(base), timeout=30)
+    if batterylib.no_battery(out):
+        print("guest 里没有 /sys/class/power_supply/battery。\n"
+              "  1) 确认包的 pack.toml 有 `[adapt] battery = true`；\n"
+              "  2) initramfs 可能是旧的：`dpctl down` 后重跑 `dpctl up`，"
+              "initrd 会按包签名重建。")
+        return 1
+    if rc != 0 and not out.strip():
+        return rc
+    current = batterylib.parse_readback(out)
+    if action == "show":
+        print(batterylib.format_show(current))
+        return 0
+
+    if action == "preset":
+        try:
+            values = batterylib.preset_values(args.name)
+        except ValueError as e:
+            print(f"battery: {e}")
+            return 2
+        note = ""
+    else:
+        if all(getattr(args, k, None) is None
+               for k in ("capacity", "voltage", "status", "ac")):
+            print("battery set 至少要给一项：--capacity / --voltage / "
+                  "--status / --ac")
+            return 2
+        try:
+            values, note = batterylib.resolve_set(
+                capacity=args.capacity, voltage=args.voltage,
+                status=args.status,
+                ac=None if args.ac is None else args.ac == "on",
+                current=current)
+        except ValueError as e:
+            print(f"battery: {e}")
+            return 2
+
+    warning = batterylib.zero_capacity_warning(values)
+    if warning:
+        print(warning)
+
+    rc, out = guest_run(batterylib.write_script(values, base), timeout=30)
+    if batterylib.no_battery(out):
+        print(out.strip())
+        return 1
+    if rc != 0:
+        sys.stdout.write(out)
+        return rc
+
+    rc, out = guest_run(batterylib.read_script(base), timeout=30)
+    reading = batterylib.parse_readback(out)
+    print(batterylib.format_show(reading))
+    if note:
+        print(note)
+    problems = batterylib.mismatches(values, reading)
+    if problems:
+        print("写入与读回不一致：")
+        for problem in problems:
+            print("  " + problem)
+        return 1
+
+    if not getattr(args, "no_event", False):
+        payload = batterylib.event_payload(values, reading.get("temperature"))
+        erc, eout = guest_run(
+            f"ubus send {batterylib.EVENT_TOPIC} '{payload}'", timeout=15)
+        if erc != 0:
+            print(f"警告：ubus 事件没发出去（rc={erc}）："
+                  f"{(eout or '').strip() or '无输出'}")
+        else:
+            print(f"ubus {batterylib.EVENT_TOPIC} {payload}")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="dpctl", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2697,6 +2783,28 @@ def main():
     p.add_argument("--seconds", type=float, default=8.0, help="采样窗口，默认 8s")
     p.add_argument("--keep", action="store_true", help="保留客机里的测试音与日志")
     p.set_defaults(func=cmd_audio_check)
+
+    p = sub.add_parser("battery",
+                       help="读/写 guest 里的假电池（sysfs，[adapt].battery 的包）")
+    p.set_defaults(func=cmd_battery)
+    bsub = p.add_subparsers(dest="battery_cmd")
+    pset = bsub.add_parser("set", help="写电量/电压/状态（没给的字段沿用当前值）")
+    pset.add_argument("--capacity", type=int, help="0..100")
+    pset.add_argument("--voltage", type=int,
+                      help="uV；给了 --capacity 而省略 --voltage 时按 "
+                           "3400000 + capacity*8000 推算；否则保持当前值")
+    pset.add_argument("--status", choices=batterylib.STATUS_VALUES)
+    pset.add_argument("--ac", choices=["on", "off"], help="充电器/AC 在不在")
+    pset.add_argument("--no-event", action="store_true",
+                      help="不发 ubus 事件（默认发 uevent.power_supply.status）；"
+                           "用于对照：部分固件的界面依赖该事件")
+    pset.set_defaults(battery_cmd="set")
+    ppreset = bsub.add_parser(
+        "preset", help="preset：" + " / ".join(batterylib.PRESETS))
+    ppreset.add_argument("name", choices=list(batterylib.PRESETS))
+    ppreset.add_argument("--no-event", action="store_true",
+                         help="不发 ubus 事件；用于对照：部分固件的界面依赖该事件")
+    ppreset.set_defaults(battery_cmd="preset")
 
     p = sub.add_parser("tap", help="inject a touch tap at pen-screen coords (via QMP)")
     p.add_argument("x", type=int)

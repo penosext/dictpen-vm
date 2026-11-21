@@ -3221,5 +3221,224 @@ class TestLinuxPort(unittest.TestCase):
         self.assertIn("/usr/bin/qemu-system-aarch64", detail)
 
 
+class TestBatteryLib(unittest.TestCase):
+    """`dpctl battery` 的纯逻辑：推算、preset、脚本拼装、读回比对、事件体。"""
+
+    def setUp(self):
+        from scripts import batterylib
+        self.b = batterylib
+
+    def test_voltage_derivation_is_empirical_linear(self):
+        self.assertEqual(self.b.derive_voltage(0), 3400000)
+        self.assertEqual(self.b.derive_voltage(5), 3440000)
+        self.assertEqual(self.b.derive_voltage(15), 3520000)
+        self.assertEqual(self.b.derive_voltage(100), 4200000)
+
+    def test_resolve_set_fills_unspecified_fields_from_current(self):
+        values, note = self.b.resolve_set(
+            capacity=20, current={"capacity": "80", "voltage_now": "4200000",
+                                  "status": "Discharging", "ac": "0"})
+        self.assertEqual(values["capacity"], 20)
+        self.assertEqual(values["voltage_now"], 3560000)
+        self.assertEqual(values["status"], "Discharging")
+        self.assertFalse(values["ac"])
+        self.assertIn("推算", note)
+
+    def test_resolve_set_ac_on_turns_on_all_rails(self):
+        values, _ = self.b.resolve_set(
+            capacity=15, status="Charging", ac=True,
+            current={"capacity": "80", "status": "Discharging", "ac": "0"})
+        self.assertTrue(values["ac"])
+        self.assertTrue(values["usb"])
+        self.assertTrue(values["charger"])
+        self.assertEqual(values["charger_status"], "Charging")
+
+    def test_resolve_set_infers_status_from_explicit_ac(self):
+        cur = {"capacity": "80", "status": "Discharging", "ac": "0"}
+        values, _ = self.b.resolve_set(capacity=50, ac=True, current=cur)
+        self.assertEqual(values["status"], "Charging")
+        self.assertEqual(values["charger_status"], "Charging")
+
+        values, _ = self.b.resolve_set(capacity=50, ac=False, current=cur)
+        self.assertEqual(values["status"], "Discharging")
+
+    def test_resolve_set_keeps_status_when_ac_not_given(self):
+        cur = {"capacity": "80", "status": "Charging", "ac": "1"}
+        values, _ = self.b.resolve_set(capacity=40, current=cur)
+        self.assertEqual(values["status"], "Charging")
+        self.assertTrue(values["ac"])
+
+    def test_resolve_set_explicit_status_overrides_inference(self):
+        values, _ = self.b.resolve_set(
+            capacity=50, status="Discharging", ac=True,
+            current={"capacity": "80", "status": "Discharging", "ac": "0"})
+        self.assertEqual(values["status"], "Discharging")
+        self.assertTrue(values["ac"])
+        self.assertEqual(values["charger_status"], "Discharging")
+
+    def test_zero_capacity_warning_is_non_blocking_text(self):
+        warn = self.b.zero_capacity_warning(
+            {"capacity": 0, "ac": False, "usb": False})
+        self.assertIn("0%", warn)
+        self.assertIn("README", warn)
+        self.assertEqual(self.b.zero_capacity_warning(
+            {"capacity": 0, "ac": True, "usb": True}), "")
+        self.assertEqual(self.b.zero_capacity_warning(
+            {"capacity": 5, "ac": False, "usb": False}), "")
+
+    def test_resolve_set_rejects_bad_input(self):
+        with self.assertRaises(ValueError):
+            self.b.resolve_set(capacity=101)
+        with self.assertRaises(ValueError):
+            self.b.resolve_set(capacity=50, status="Chargingg")
+
+    def test_presets_use_explicit_voltages(self):
+        expected = {"low": 3520000, "full": 4200000,
+                    "charging": 3800000, "critical": 3440000}
+        for name, voltage in expected.items():
+            got = self.b.preset_values(name)
+            self.assertEqual(got["voltage_now"], voltage, name)
+            self.assertEqual(got["capacity"],
+                             self.b.PRESETS[name]["capacity"], name)
+        with self.assertRaises(ValueError):
+            self.b.preset_values("empty")
+
+    def test_preset_low_is_discharging_and_unplugged(self):
+        low = self.b.preset_values("low")
+        self.assertEqual(low["capacity"], 15)
+        self.assertEqual(low["voltage_now"], 3520000)
+        self.assertEqual(low["status"], "Discharging")
+        self.assertFalse(low["ac"])
+        self.assertFalse(low["usb"])
+        self.assertFalse(low["charger"])
+        self.assertEqual(low["charger_status"], "Discharging")
+
+    def test_resolve_set_only_ac_keeps_current_voltage(self):
+        values, note = self.b.resolve_set(
+            ac=True,
+            current={"capacity": "80", "voltage_now": "4200000",
+                     "status": "Discharging", "ac": "0"})
+        self.assertEqual(values["voltage_now"], 4200000)
+        self.assertEqual(values["status"], "Charging")
+        self.assertEqual(note, "")
+
+    def test_resolve_set_only_status_keeps_current_voltage(self):
+        values, note = self.b.resolve_set(
+            status="Full",
+            current={"capacity": "80", "voltage_now": "4100000",
+                     "status": "Discharging", "ac": "0"})
+        self.assertEqual(values["voltage_now"], 4100000)
+        self.assertEqual(values["status"], "Full")
+        self.assertEqual(note, "")
+
+    def test_resolve_set_capacity_derives_voltage_with_note(self):
+        values, note = self.b.resolve_set(
+            capacity=15,
+            current={"capacity": "80", "voltage_now": "4200000",
+                     "status": "Discharging", "ac": "0"})
+        self.assertEqual(values["voltage_now"], 3520000)
+        self.assertIn("由 capacity 15 推算", note)
+
+    def test_resolve_set_capacity_and_voltage_keeps_explicit(self):
+        values, note = self.b.resolve_set(
+            capacity=15, voltage=3900000,
+            current={"capacity": "80", "voltage_now": "4200000",
+                     "status": "Discharging", "ac": "0"})
+        self.assertEqual(values["voltage_now"], 3900000)
+        self.assertEqual(note, "")
+
+    def test_resolve_set_missing_voltage_falls_back_to_derivation(self):
+        values, note = self.b.resolve_set(
+            current={"capacity": "80", "status": "Discharging", "ac": "0"})
+        self.assertEqual(values["voltage_now"], 4040000)
+        self.assertIn("推算", note)
+
+    def test_resolve_set_accepts_voltage_boundaries(self):
+        for voltage in (3000000, 4500000):
+            values, _ = self.b.resolve_set(capacity=50, voltage=voltage)
+            self.assertEqual(values["voltage_now"], voltage)
+
+    def test_resolve_set_rejects_voltage_out_of_range(self):
+        for voltage in (2999999, 2000000, 4500001):
+            with self.assertRaises(ValueError) as ctx:
+                self.b.resolve_set(capacity=50, voltage=voltage)
+            self.assertIn("3000000", str(ctx.exception))
+            self.assertIn("4500000", str(ctx.exception))
+
+    def test_write_script_order_and_temp_created_only_when_missing(self):
+        values, _ = self.b.resolve_set(capacity=15, status="Charging",
+                                       ac=True, current={})
+        script = self.b.write_script(values)
+        order = [script.index(key) for key in
+                 ("voltage_now", "ac/online", "usb/online", "charger/online",
+                  "charger/status", "battery/status", "battery/capacity")]
+        self.assertEqual(order, sorted(order), "写入顺序必须是电压→电源→状态→容量")
+        self.assertIn("[ -f /sys/class/power_supply/battery/temp ] ||", script)
+        self.assertIn("echo NO_BATTERY", script)
+        self.assertNotIn("exit", script)
+
+    def test_read_script_and_parse(self):
+        script = self.b.read_script()
+        for key, _ in self.b.SHOW_FIELDS:
+            self.assertIn(f'"{key}"', script)
+        text = ("capacity=15\nvoltage_now=3520000\nstatus=Charging\n"
+                "health=Good\nac=1\nusb=1\ncharger=1\n"
+                "charger_status=Charging\ntemperature=340\n")
+        reading = self.b.parse_readback(text)
+        self.assertEqual(reading["capacity"], "15")
+        self.assertEqual(reading["temperature"], "340")
+
+    def test_no_battery_marker_is_line_anchored(self):
+        self.assertTrue(self.b.no_battery("junk\nNO_BATTERY\n"))
+        # 串口回显里整条命令含同名子串，不能当成缺失
+        self.assertFalse(self.b.no_battery(
+            "[ -d /sys/class/power_supply/battery ] || echo NO_BATTERY"))
+
+    def test_mismatches_reports_each_difference(self):
+        values, _ = self.b.resolve_set(capacity=15, status="Charging",
+                                       ac=True, current={})
+        good = {"capacity": "15", "voltage_now": "3520000",
+                "status": "Charging", "ac": "1", "usb": "1", "charger": "1",
+                "charger_status": "Charging"}
+        self.assertEqual(self.b.mismatches(values, good), [])
+        bad = dict(good, voltage_now="4200000")
+        problems = self.b.mismatches(values, bad)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("voltage_now", problems[0])
+
+    def test_show_format_marks_missing_values(self):
+        text = self.b.format_show({"capacity": "80", "health": ""})
+        self.assertIn("capacity:", text)
+        self.assertIn("charger/status:", text)
+        self.assertIn("(缺)", text)
+
+    def test_event_payload_uses_supplied_temperature(self):
+        values = {"capacity": 15, "status": "Charging"}
+        self.assertEqual(
+            self.b.event_payload(values, "355"),
+            '{"status":"Charging","capacity":15,"temperature":355}')
+        self.assertEqual(
+            self.b.event_payload(values, ""),
+            '{"status":"Charging","capacity":15,"temperature":340}')
+
+    def test_event_payload_sanitizes_temperature(self):
+        values = {"capacity": 15, "status": "Charging"}
+        cases = {
+            " 355\n": "355",
+            "": "340",
+            "abc": "340",
+            "3'40": "340",
+            "1;rm -rf /": "340",
+            "-50": "-50",
+            "12345": "340",
+        }
+        for raw, expected in cases.items():
+            self.assertEqual(
+                self.b.event_payload(values, raw),
+                '{"status":"Charging","capacity":15,'
+                f'"temperature":{expected}}}',
+                repr(raw))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
