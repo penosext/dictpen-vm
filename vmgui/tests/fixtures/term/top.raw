@@ -1,0 +1,29 @@
+[root@YoudaoDictionaryPen-000:~]# echo BEFORE_TERM; echo BEFORE_2
+BEFORE_TERM
+BEFORE_2
+[root@YoudaoDictionaryPen-000:~]# vi /etc/hostname
+[?1049h[1;1H[J[1;1HAlmond-3566[2;1H~[3;1H~[4;1H~[5;1H~[6;1H~[7;1H~[8;1H~[9;1H~[10;1H~[11;1H~[12;1H~[13;1H~[14;1H~[15;1H~[16;1H~[17;1H~[18;1H~[19;1H~[20;1H~[21;1H~[22;1H~[23;1H~[1;1H[24;1H[K- /etc/hostname 1/1 100%[1;1H[24;1H[K:q![1;1H[1;1H[24;1H[K- /etc/hostname 1/1 100%[1;1H[24;1H[K[?1049l[root@YoudaoDictionaryPen-000:~]# top
+[H[JMem: 410952K used, 1618236K free, 32588K shrd, 8232K buff, 255960K cached
+CPU:  4.1% usr  6.2% sys  0.0% nic 89.5% idle  0.0% io  0.0% irq  0.0% sirq
+Load average: 0.30 0.19 0.08 2/159 4447
+[7m  PID  PPID USER     STAT   VSZ %VSZ CPU %CPU COMMAND[0m
+ 4446  4384 root     R     2548  0.1   0  4.1 top
+ 1394  1371 root     S    2194m110.5   3  0.0 /usr/bin/miniapp
+ 1342  1330 root     S     382m 19.2   0  0.0 {main} /oem/YoudaoDictPen/output/S
+  912   867 root     S    90600  4.4   1  0.0 /usr/bin/wifi-manager 1
+ 1279  1259 root     S    78040  3.8   1  0.0 /usr/bin/sysconfig-manager
+ 1079     1 root     S    28740  1.4   1  0.0 {ld-linux-aarch6} /userdata/debwes
+  671     1 root     S    11056  0.5   3  0.0 /root/.vm/ap/ld-linux-aarch64.so.1
+  794     1 root     S     7368  0.3   0  0.0 /usr/sbin/wpa_supplicant -Dnl80211
+  576   573 root     S     7000  0.3   1  0.0 sleep 600
+  897   884 root     S     7000  0.3   2  0.0 sleep 300
+ 4420  2393 root     S     7000  0.3   3  0.0 sleep 20
+ 4447   789 root     S     7000  0.3   2  0.0 sleep 0.1
+  689     1 root     S     3220  0.1   2  0.0 /sbin/udevd -d
+ 1943     1 root     S     3056  0.1   2  0.0 dbus-daemon --config-file=/oem/You
+ 4382   547 root     S     2840  0.1   2  0.0 /usr/sbin/dropbear -p 22 -r /root/
+  786     1 root     S     2784  0.1   0  0.0 /sbin/dhcpcd -f /etc/dhcpcd.conf
+ 1371     1 root     S     2688  0.1   2  0.0 {guardian_run} /bin/sh /usr/bin/gu
+  789     1 root     S     2548  0.1   1  0.0 sh -c while :; do     read -r s < 
+    1     0 root     S     2548  0.1   2  0.0 init
+  722     1 root     S     2548  0.1   1  0.0 /sbin/syslogd -s 1200 -b 10 -O /us

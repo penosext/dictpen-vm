@@ -1,0 +1,5 @@
+PySide6
+# 终端页需要 paramiko 与 pyte；没装时终端页降级为提示，不影响控制台其余功能。
+# 客机 dropbear 2019.78 只提供 ssh-rsa 主机密钥，paramiko 4 及以上不再接受。
+paramiko>=3.4,<4
+pyte>=0.8.2,<0.9

@@ -31,3 +31,6 @@
 *.bmp   binary
 *.ttf   binary
 *.bin   binary
+
+# 终端原始字节夹具：CRLF/行尾空格是内容本身，不能被行尾规范化。
+*.raw   binary
