@@ -98,6 +98,21 @@ QLineEdit { background: @bg_sunken; color: @text; border: 1px solid @hairline;
 QLineEdit:focus { border-color: @accent; }
 QLineEdit:disabled { color: @text_disabled; border-color: @hairline_off; }
 
+/* ---- 列表 / 滑杆：深色底上的默认件也要跟着皮肤走 ---- */
+QListWidget { background: @bg_sunken; color: @text; border: 1px solid @hairline;
+              border-radius: 6px; }
+QListWidget::item { padding: 5px 8px; border-radius: 4px; }
+QListWidget::item:hover { background: @bg_panel; }
+QListWidget::item:selected { background: @bg_raised; color: @text; }
+QSlider::groove:horizontal { height: 4px; background: @bg_sunken;
+                             border: 1px solid @hairline; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: @accent; border-radius: 2px; }
+QSlider::add-page:horizontal { background: @bg_sunken; border-radius: 2px; }
+QSlider::handle:horizontal { width: 12px; margin: -5px 0; background: @text_muted;
+                             border: 1px solid @hairline; border-radius: 6px; }
+QSlider::handle:horizontal:hover { background: @text; }
+QSlider:disabled { color: @text_disabled; }
+
 /* ---- 按钮：默认是"次按钮"（描边），主按钮由 objectName=primary 提权 ---- */
 QPushButton { background: @bg_raised; color: @text; border: 1px solid @hairline;
               border-radius: 6px; padding: 6px 14px; }
