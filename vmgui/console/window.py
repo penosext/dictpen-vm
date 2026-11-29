@@ -65,15 +65,19 @@ BRANCH_DISK_PCT = "pct"
 BRANCH_DISK_CORE = "core"
 LOG_FRAME_SIZE_MISMATCH = "尺寸 %dx%d 与我们的 %dx%d 差得超过 %d px → 视为用户接管"
 
+# 重建确认与中止框的按钮顺序（默认键都是「取消」，由调用处 setDefaultButton 保证）。
+FRESH_CONFIRM_CHOICES = (T.DLG_FRESH_CONFIRM_BTN, T.DLG_CANCEL_BTN)
+FRESH_ABORT_CHOICES = (T.DLG_FRESH_SKIP_BACKUP_BTN, T.DLG_CANCEL_BTN)
+
 TOOLTIPS = {T.TB_START_BTN: T.TIP_START_TIP,
             T.TB_STOP_BTN: T.TIP_STOP_TIP,
             T.TB_RESTART_BTN: T.TIP_RESTART_TIP,
             T.TB_SHOT_BTN: T.TIP_SHOT_TIP,
             T.TB_DEVICE_BTN: T.TIP_DEVICE_TIP,
-            T.TB_ESCAPE_BTN: T.TIP_BACK_TIP,
+            T.TB_BACK_BTN: T.TIP_BACK_TIP,
             T.TB_PAUSE_LABEL: T.TIP_PAUSE_TIP,
             T.TB_SCAN_BTN: T.TIP_SCAN_TIP,
-            T.TB_DRAWER_KEY_BTN: T.TIP_DRAWER_TIP}
+            T.TB_SIDEBAR_KEY_BTN: T.TIP_SIDEBAR_TIP}
 
 # `39` §2 #2 / §5 #8：面板里那行引导**不许**出现 `dpctl`（人不知道它是什么）。
 SHELL_PLACEHOLDER = T.CMD_SHELL_PLACEHOLDER
@@ -114,6 +118,24 @@ def _wrap_hard(text: str, width: int = TAIL_LINE_MAX) -> str:
     return "\n".join(out)
 
 
+def owner_display(owner) -> str:
+    """把 `dpctl.qmp_owner` 的原始串换成给人看的持有者名。
+
+    `qmp_owner` 返回 `console pid 27592` / `vmgui pid 41`；规范写的是
+    `控制台（pid 27592）` / `图形前端 vmgui（pid 41）`。不认识的串原样保留
+    （诊断信息不能吞），没有持有者时写“未知”。
+    """
+    if not owner:
+        return T.STATUS_UNKNOWN_LABEL
+    label, sep, pid = str(owner).partition(" pid ")
+    if sep and pid.isdigit():
+        if label == "console":
+            return f"控制台（pid {pid}）"
+        if label == "vmgui":
+            return f"图形前端 vmgui（pid {pid}）"
+    return str(owner)
+
+
 def fresh_warning_text(pack: str, path: str, size: int) -> str:
     """`--fresh` 二次确认弹窗的正文（决策 #15 / #71）。
 
@@ -122,7 +144,7 @@ def fresh_warning_text(pack: str, path: str, size: int) -> str:
     """
     name = os.path.basename(path) if path else f"state-{pack}.img"
     where = f"vm\\{name}（{harness.format_size(size)}）"
-    return (T.err_fresh_warning_body(pack, where, name))
+    return (T.err_fresh_warning_body(where))
 
 
 def disk_full_note(pct, core) -> tuple[str, str]:
@@ -414,6 +436,7 @@ class UiBridge(QObject):
     machine_note = Signal(str, int, str)  # 「配置」页动作的回执（改参数 / 扩容 / resize2fs）
     bt = Signal(str, int, str)           # 「蓝牙」页的回执（刷新 / 开关 / 扫描 / 连断）
     snd = Signal(int, str, int, str)     # 「声音」页的回执（代次 / 刷新 / 测一下 / 音量）
+    backup_failed = Signal(str)           # 重建前备份失败（原因）
 
 
 class ConsoleWindow(QMainWindow):
@@ -490,6 +513,7 @@ class ConsoleWindow(QMainWindow):
         self.bridge.machine_note.connect(self._on_machine_note)
         self.bridge.bt.connect(self._on_bt)
         self.bridge.snd.connect(self._on_snd)
+        self.bridge.backup_failed.connect(self._fresh_backup_failed)
 
         self.canvas.mouse_moved.connect(self._on_mouse_move)
         self.canvas.mouse_pressed.connect(self._on_mouse_press)
@@ -551,21 +575,21 @@ class ConsoleWindow(QMainWindow):
         * `取帧 暂停`：用户自己的动作，优先级最高（否则"暂停"会被"停了"覆盖成故障味）。
         """
         if self._paused:
-            self._set_rate(T.STATUS_RATE_PAUSED_STATE)
+            self._set_rate(T.STATUS_FRAME_PAUSED_STATE)
             return
         if not self._last_frame_t:
-            self._set_rate(T.STATUS_RATE_IDLE_STATE)
+            self._set_rate(T.STATUS_FRAME_INTERVAL_UNKNOWN_STATE)
             return
         age = time.monotonic() - self._last_frame_t
         poll = max(0.005, int(self.cfg.get("display.frame_poll_ms", 30)) / 1000.0)
         if age > max(RATE_STALE_FLOOR_S, RATE_STALE_FACTOR * poll):
-            self._set_rate(T.STATUS_RATE_STOPPED_STATE + _age_text(age))
+            self._set_rate(T.STATUS_FRAME_INTERVAL_STOPPED_STATE + _age_text(age))
             return
         if not self._frame_gaps:
-            self._set_rate(T.STATUS_RATE_IDLE_STATE)
+            self._set_rate(T.STATUS_FRAME_INTERVAL_UNKNOWN_STATE)
             return
         gaps = sorted(self._frame_gaps)
-        self._set_rate(T.status_rate_line(sum(gaps) / len(gaps), gaps[0], gaps[-1]))
+        self._set_rate(T.status_frame_interval_line(sum(gaps) / len(gaps), gaps[0], gaps[-1]))
 
     def _set_rate(self, text: str) -> None:
         """只在字**真的变了**时才写标签。心跳是 1 s 一跳，`停了 4 分` 会连着 60 次一模一样，
@@ -593,7 +617,7 @@ class ConsoleWindow(QMainWindow):
         # 「点左上角」应急键（#74）：触摸链断掉时**唯一不依赖 guest UI 的出口** ——
         # 拦路页（"开始激活"）实测是整页纯黑 + 一颗发光按钮、**无 × 无返回**，
         # 而 `sendkey esc/backspace` 对它零作用（`40` §5.2）。
-        self.act_escape = self._tb_action(tb, T.TB_ESCAPE_BTN, self._escape_clicked)
+        self.act_escape = self._tb_action(tb, T.TB_BACK_BTN, self._escape_clicked)
         # 实体键（Q88/Q90/Q92）：语义键名在这里，具体码**按包**从
         # packs/<名>/patches/vm-keys.env 读（客机 S21vm-keys 读同一份起 uinput）。
         # x6pro: Home 102 / 音量 115,114；s6pro/x5pro: Home 139；s7/a6/a7: Home 102；x7 无。
@@ -612,14 +636,14 @@ class ConsoleWindow(QMainWindow):
         tb.addWidget(spacer)
         # `39` §2 #3：动词到抽屉键之间那条空档白送 —— 放**我们自己量的**取帧节奏，
         # 让人知道"慢在哪"（`38` §1 的反例：不许按"换了 CSS 就不卡"承诺）。
-        self.lbl_rate = QLabel(T.TB_RATE_LABEL)
+        self.lbl_rate = QLabel(T.TB_FRAME_INTERVAL_LABEL)
         self.lbl_rate.setObjectName("rate")
         self.lbl_rate.setToolTip(
-            T.TIP_RATE_TIP)
+            T.TIP_FRAME_INTERVAL_TIP)
         tb.addWidget(self.lbl_rate)
         self._build_zoom_menu(tb)
         self._build_pack_menu(tb)
-        self.act_drawer = self._tb_action(tb, T.TB_DRAWER_BTN, self._toggle_drawer, checkable=True)
+        self.act_drawer = self._tb_action(tb, T.TB_SIDEBAR_BTN, self._toggle_drawer, checkable=True)
         self.act_drawer.setShortcut(QKeySequence("Tab"))
         self.act_drawer.setChecked(True)
 
@@ -737,7 +761,7 @@ class ConsoleWindow(QMainWindow):
         cur = harness.current_pack() or self.pack or "?"
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Question)
-        box.setWindowTitle(T.DLG_SWITCH_TITLE)
+        box.setWindowTitle(T.dlg_switch_title(name))
         box.setText(T.dlg_switch_question(cur, name))
         box.setInformativeText(
             T.dlg_switch_body(cur, name))
@@ -1449,7 +1473,7 @@ class ConsoleWindow(QMainWindow):
         self.sld_vol = QSlider(Qt.Horizontal)
         self.sld_vol.setRange(0, 100)
         self.sld_vol.setEnabled(False)
-        self.sld_vol.setToolTip(T.TIP_VOLUME_SLIDER_TIP)
+        self.sld_vol.setToolTip(T.SND_VOLUME_SLIDER_TIP)
         self.sld_vol.sliderReleased.connect(lambda: self._snd_volume(self.sld_vol.value()))
         vrow.addWidget(self.sld_vol, 1)
         lay.addLayout(vrow)
@@ -1685,7 +1709,7 @@ class ConsoleWindow(QMainWindow):
     def _toggle_drawer(self, on: bool) -> None:
         self._drawer_open = bool(on)
         self.drawer.setVisible(self._drawer_open)
-        self.act_drawer.setText(T.TB_DRAWER_BTN if self._drawer_open else T.TB_DRAWER_CLOSED_LABEL)
+        self.act_drawer.setText(T.TB_SIDEBAR_BTN if self._drawer_open else T.TB_SIDEBAR_CLOSED_LABEL)
 
     # ------------------------------------------------------------------ #
     # 探针 / 判定（后台线程采，UI 线程判 + 画）
@@ -1850,7 +1874,7 @@ class ConsoleWindow(QMainWindow):
                 # 抽屉还挂着"会自己重连"那句旧话。
                 keys.append(f"no-frame:{coarse}")
             elif f.code == R.FLAG_UI_STARTING:
-                texts.append(T.STATUS_TOUCH_STARTING_DETAIL_LOG)
+                texts.append(T.STATUS_TOUCH_UI_STARTING_LOG)
                 keys.append(f.code)
             elif f.code == R.FLAG_BRIDGE_RESTARTED:
                 texts.append(T.STATUS_TOUCH_PID_CHANGED_LOG)
@@ -1903,7 +1927,7 @@ class ConsoleWindow(QMainWindow):
                     [(T.TB_START_BTN, self._start_clicked), (T.EMPTY_SHOW_SERIAL_BTN, self._focus_serial)])
         if dec.view == R.VIEW_BOOTING:
             up = P.uptime_s(self._probe.values) if self._probe else None
-            waited = (T.empty_waited_text(int(up), True) if up
+            waited = (T.empty_waited_text(int(up), int(up) >= 60) if up
                       else T.empty_waited_text(
                           int(time.time() - self._started_at), False))
             if dec.has(R.FLAG_UI_STARTING):
@@ -1911,12 +1935,12 @@ class ConsoleWindow(QMainWindow):
                 return (T.empty_boot_waited_text(waited),
                         T.EMPTY_TOUCH_BODY,
                         [])
-            return (T.empty_first_boot_waited_text(waited),
-                    T.EMPTY_FIRST_BOOT_BODY,
+            return (T.empty_boot_waited_text(waited),
+                    T.EMPTY_BOOTING_BODY,
                     [])
         if dec.view == R.VIEW_QMP_BUSY:
             return (T.EMPTY_TAKEOVER_TITLE,
-                    T.empty_owner_body(v.get('owner', T.STATUS_UNKNOWN_LABEL)),
+                    T.empty_owner_body(owner_display(v.get('owner'))),
                     [(T.EMPTY_TAKEOVER_BTN, self._take_over), (T.EMPTY_READONLY_BTN, self._readonly_note)])
         # #3/#4/#5 都只是**警告**（F7）：它们不该接管视图 —— 盘 95% 不等于没得看，
         # 触摸坏了更不等于没得看。正文与出口在抽屉里（`_note_flags`），这里不出空态。
@@ -1993,18 +2017,18 @@ class ConsoleWindow(QMainWindow):
                 parts.append(T.status_apps_line(adapt[1]))
         if alive:
             if holder:
-                parts.append(T.status_touch_state(holder[1], holder[0]))
+                parts.append(T.STATUS_TOUCH_OPEN_STATE)
             elif dec.has(R.FLAG_UI_STARTING):
-                parts.append(T.STATUS_TOUCH_STARTING_LOG)        # 起机 38~185 s 实测：还没接上，不算故障
+                parts.append(T.STATUS_TOUCH_UI_STARTING_STATE)        # 起机 38~185 s 实测：还没接上，不算故障
             elif "holder" not in vals:
                 # `holder_pid()` 对"字段没回来"和"字段是空的"回同一个 None（`probe.py:205-214`），
                 # 而"这一轮没人打开触摸节点"是**结论**、"不知道"不是 —— 不许替前者说话。
-                parts.append(T.STATUS_TOUCH_UNKNOWN_LOG)
+                parts.append(T.STATUS_TOUCH_NO_DATA_STATE)
             else:
-                parts.append(T.STATUS_TOUCH_NO_READER_LOG)
+                parts.append(T.STATUS_TOUCH_CLOSED_STATE)
         else:
-            parts.append(T.STATUS_TOUCH_NO_CHANNEL_LOG)
-        parts.append(T.STATUS_UPTIME_PREFIX_LOG + self._uptime_token(vals, alive))
+            parts.append(T.STATUS_TOUCH_NO_DATA_STATE)
+        parts.append(T.status_uptime_line(self._uptime_token(vals, alive)))
         if ok == "serial":
             parts.append(T.STATUS_PROBE_SERIAL_LOG)            # 串口输出里混着历史控制台日志，字段可能是旧的
         elif ok == "no-shell":
@@ -2037,6 +2061,8 @@ class ConsoleWindow(QMainWindow):
             tip = (T.STATUS_UPTIME_MISSING_LOG)
         self.lbl_status.setToolTip(tip)
 
+        if dec.view == R.VIEW_QMP_BUSY:
+            return T.STATUS_FRAME_OCCUPIED_STATE
         # 形状（#16）：反色实心 = 故障，尾注 = 降级；启动/首启期间"采不到"是预期，不标
         if dec.view in (R.VIEW_VM_DOWN, R.VIEW_BOOTING):
             return text
@@ -2186,28 +2212,78 @@ class ConsoleWindow(QMainWindow):
         if size <= 0:
             self._note(T.STATUS_NO_STATE_IMAGE_LOG)
             return
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle(T.DLG_FRESH_TITLE)
-        box.setText(T.dlg_fresh_question(pack))
-        box.setInformativeText(fresh_warning_text(pack, path, size))
-        ok = box.addButton(T.DLG_FRESH_CONFIRM_BTN, QMessageBox.DestructiveRole)
-        cancel = box.addButton(T.DLG_CANCEL_BTN, QMessageBox.RejectRole)
-        box.setDefaultButton(cancel)          # 回车 = 取消
-        box.exec()
-        if box.clickedButton() is not ok:
+        if not self._confirm_fresh(pack, path, size):
             self._note(T.STATUS_FRESH_CANCELLED_STATE)
             return
         self._busy = True
         self.act_start.setEnabled(False)
         self.btn_fresh.setEnabled(False)
         self._note(T.status_fresh_started(pack))
+        threading.Thread(target=self._fresh_work, args=(pack,),
+                         daemon=True).start()
 
-        def work():
-            rc, out = harness.start_vm_fresh(pack)
-            self.bridge.dpctl.emit(T.STATUS_ACTION_REBUILD_STATE_LOG, rc, out)
+    def _confirm_fresh(self, pack: str, path: str, size: int) -> bool:
+        """重建确认框；默认键是「取消」。测试可替换本方法。"""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle(T.DLG_FRESH_TITLE)
+        box.setText(T.dlg_fresh_question(pack))
+        box.setInformativeText(fresh_warning_text(pack, path, size))
+        ok = box.addButton(FRESH_CONFIRM_CHOICES[0], QMessageBox.DestructiveRole)
+        cancel = box.addButton(FRESH_CONFIRM_CHOICES[1], QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)          # 回车 = 取消
+        box.exec()
+        return box.clickedButton() is ok
 
-        threading.Thread(target=work, daemon=True).start()
+    def _ask_choice(self, title: str, body: str, choices: tuple,
+                    default: int = 1) -> str:
+        """可注入的选择框：返回选中的按钮文本；默认键为 `choices[default]`。"""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle(title)
+        box.setText(body)
+        buttons = [box.addButton(choices[0], QMessageBox.DestructiveRole)]
+        buttons += [box.addButton(c, QMessageBox.RejectRole)
+                    for c in choices[1:]]
+        box.setDefaultButton(buttons[default])
+        box.exec()
+        clicked = box.clickedButton()
+        for i, button in enumerate(buttons):
+            if clicked is button:
+                return choices[i]
+        return choices[default]
+
+    def _fresh_work(self, pack: str) -> None:
+        """先留档；失败走中止框，成功才 `up --fresh`。"""
+        ok, _note, reason = harness.backup_state_image(pack)
+        if not ok:
+            self.bridge.backup_failed.emit(reason)
+            return
+        rc, out = harness.start_vm_fresh(pack, skip_backup=True)
+        self.bridge.dpctl.emit(T.STATUS_ACTION_REBUILD_STATE_LOG, rc, out)
+
+    def _fresh_skip_work(self, pack: str) -> None:
+        rc, out = harness.start_vm_fresh(pack, skip_backup=True)
+        self.bridge.dpctl.emit(T.STATUS_ACTION_REBUILD_STATE_LOG, rc, out)
+
+    def _fresh_backup_failed(self, reason: str) -> None:
+        """备份失败：原盘未动；只有显式选择「不备份，继续」才重建。"""
+        self._busy = False
+        self.act_start.setEnabled(True)
+        self.btn_fresh.setEnabled(True)
+        choice = self._ask_choice(T.DLG_FRESH_ABORT_TITLE,
+                                  T.dlg_fresh_abort_body(reason),
+                                  FRESH_ABORT_CHOICES)
+        if choice != FRESH_ABORT_CHOICES[0]:
+            self._note(T.STATUS_FRESH_CANCELLED_STATE)
+            return
+        pack = self.pack or ""
+        self._busy = True
+        self.act_start.setEnabled(False)
+        self.btn_fresh.setEnabled(False)
+        self._note(T.status_fresh_started(pack))
+        threading.Thread(target=self._fresh_skip_work, args=(pack,),
+                         daemon=True).start()
 
     def _on_dpctl(self, action: str, rc: int, out: str) -> None:
         self._busy = False
@@ -2392,7 +2468,7 @@ class ConsoleWindow(QMainWindow):
 
     def _readonly_note(self) -> None:
         self._readonly = True
-        self._note(T.STATUS_READONLY_DEGRADED_STATE)
+        self._note(T.STATUS_READONLY_INPUT_STATE)
 
     def _note(self, text: str) -> None:
         self._log_append("· " + text)

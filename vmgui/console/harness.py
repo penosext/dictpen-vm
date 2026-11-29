@@ -593,27 +593,49 @@ def format_size(n: int) -> str:
     return f"{mib / 1024:.1f} GiB" if mib >= 1024 else f"{mib:.0f} MiB"
 
 
-def backup_state_image(pack: Optional[str]) -> tuple[str, str]:
-    """重建前**先留档**（决策 #15"先导出再重建"）：复制成 ``<盘>.bak``。
+BACKUP_MARGIN = 64 * 1024 * 1024
 
-    返回 ``(备份路径, 说明)``；没有源文件就返回空路径（没什么可备份的）。
+
+def backup_state_image(pack: Optional[str]) -> tuple[bool, str, str]:
+    """重建前留档：返回 ``(可继续, 说明, 失败原因)``。
+
+    没有源盘视为可继续（没有东西可丢）；空间不足或复制失败返回 False，
+    原盘不动，且不留下半截 .tmp。
     """
     src, size = state_image(pack)
     if not src or not size:
-        return "", T.STATUS_NO_STATE_IMAGE_BACKUP_STATE
+        return True, T.STATUS_NO_STATE_IMAGE_BACKUP_STATE, ""
     dst = src + ".bak"
+    tmp = dst + ".tmp"
+    need = size + BACKUP_MARGIN
     try:
-        shutil.copyfile(src, dst)
+        free = shutil.disk_usage(os.path.dirname(src) or ".").free
     except OSError as e:
-        return "", T.status_backup_failed(e)
-    return dst, T.status_backup_done(os.path.basename(dst), format_size(size))
+        return False, "", T.status_backup_failed(e)
+    if free < need:
+        return (False, "", T.status_backup_no_space(format_size(need),
+                                                    format_size(free)))
+    try:
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+    except OSError as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False, "", T.status_backup_copy_failed(e)
+    return dst, T.status_backup_done(os.path.basename(dst), format_size(size)), ""
 
 
-def start_vm_fresh(pack: Optional[str]) -> tuple[int, str]:
-    """重建状态盘并起机：先留档，再 `up --fresh`（决策 #15/#71）。"""
-    _, note = backup_state_image(pack)
+def start_vm_fresh(pack: Optional[str], skip_backup: bool = False) -> tuple[int, str]:
+    """重建状态盘并起机：默认先留档；备份失败即中止。"""
+    note = ""
+    if not skip_backup:
+        ok, note, reason = backup_state_image(pack)
+        if not ok:
+            return 1, reason
     rc, out = start_vm(pack, fresh=True)
-    return rc, (note + "\n" + out)
+    return rc, ((note + "\n") if note else "") + out
 
 
 def restart_vm(pack: Optional[str]) -> list:

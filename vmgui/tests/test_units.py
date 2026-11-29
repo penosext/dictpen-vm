@@ -239,8 +239,9 @@ class TestConsoleWindow(unittest.TestCase):
         txt = fresh_warning_text("a6pro", r"D:\download\vm\vm\state-a6pro.img", 512 * 1024 * 1024)
         self.assertIn("state-a6pro.img", txt)
         self.assertIn("512 MiB", txt)
-        self.assertIn("只影响这一台", txt)
-        self.assertIn("不可恢复", txt)
+        self.assertIn("状态盘", txt)
+        self.assertIn("只影响该固件包", txt)
+        self.assertIn("空间不足", txt)
         self.assertNotIn("清除数据", txt)
         self.assertNotIn("可以恢复", txt)
         # 非整 GiB 的盘也要有人读得懂的大小
@@ -419,7 +420,7 @@ class TestConsoleWindow(unittest.TestCase):
 
         for enabled, want, banned in (
                 (True, "后台在自动重连，连上会自己出画面", "不会自己重连"),
-                (False, "控制台里没有改它的按钮", "后台在自动重连")):
+                (False, "未启用自动重连", "后台在自动重连")):
             win = build(enabled)
             self.assertIs(win.cfg.get("connection.reconnect.enabled"), enabled)  # 夹具别再骗人
             win._sess_state = "disconnected"
@@ -440,16 +441,16 @@ class TestConsoleWindow(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "vm_running", saved)
         self.assertFalse(win.canvas.has_frame)
         win._sess_state = ""                          # ① 还没收到状态 ≠ 没连上（#30）
-        self.assertNotIn("画面 未连上", win._status_text(R.Decision()))
+        self.assertNotIn("画面未连接", win._status_text(R.Decision()))
         win._sess_state = "connecting"                # ② 真没连上 → 要说
-        self.assertIn("画面 未连上", win._status_text(R.Decision()))
+        self.assertIn("画面未连接", win._status_text(R.Decision()))
         win._sess_state = "connected"                 # ③ 连上了 → 不说
-        self.assertNotIn("画面 未连上", win._status_text(R.Decision()))
+        self.assertNotIn("画面未连接", win._status_text(R.Decision()))
         win._sess_state = "connecting"                # ④ 用户自己按了暂停 → 让位给"画面 暂停"
         win._paused = True
         text = win._status_text(R.Decision())
         self.assertIn("画面 暂停", text)
-        self.assertNotIn("画面 未连上", text)
+        self.assertNotIn("画面未连接", text)
 
     def test_uptime_token_never_borrows_the_console_clock(self):
         """`运行` 那一格只说客机 uptime；采不到就说**未知**，不许拿"界面开了多久"顶。
@@ -480,7 +481,7 @@ class TestConsoleWindow(unittest.TestCase):
         text = win._status_text(R.Decision())
         self.assertIn("运行 未知", text)
         self.assertNotIn("运行 60 分", text)          # 借来的那个数一旦回来就是说谎
-        self.assertIn("cut -d' ' -f1 /proc/uptime", win.lbl_status.toolTip())
+        self.assertIn("客机 uptime", win.lbl_status.toolTip())
 
     def test_status_bar_has_three_states_per_probe_field(self):
         """每一格要分得清**三档**：整轮没结果 / 这一轮没这个字段 / 有结果但未达阈值。
@@ -500,21 +501,21 @@ class TestConsoleWindow(unittest.TestCase):
 
         win._probe = None                                   # ① 整轮没结果
         text = win._status_text(R.Decision())
-        for want in ("状态盘 —", "corefile 目录 —", "触摸 —", "运行 —"):
+        for want in ("状态盘 —", "corefile 目录 —", "触摸输入 暂无数据", "运行 —"):
             self.assertIn(want, text)
 
         win._probe = Probe(values={"uptime": "100.0", "ap": "cfg"}, channel="ssh")
         text = win._status_text(R.Decision())               # ② 这一轮没这些字段
-        self.assertIn("状态盘 未知", text)
-        self.assertIn("corefile 目录 未知", text)
-        self.assertIn("触摸 未知", text)
-        self.assertNotIn("触摸 无人", text)                 # "不知道"不许冒充结论
+        self.assertIn("状态盘 暂无数据", text)
+        self.assertIn("corefile 目录 暂无数据", text)
+        self.assertIn("触摸输入 暂无数据", text)
+        self.assertNotIn("触摸输入 未打开", text)                 # "不知道"不许冒充结论
         self.assertIn("运行 1 分", text)                    # 带回来的那个字段照常用
 
         win._probe = Probe(values={"holder": "", "state": "20%", "core": "5",
                                    "uptime": "100.0"}, channel="ssh")
         text = win._status_text(R.Decision())               # ③ 字段在、值说"没事"
-        self.assertIn("触摸 无人", text)                    # 这才轮得到下结论
+        self.assertIn("触摸输入 未打开", text)                    # 这才轮得到下结论
         self.assertNotIn("状态盘", text)                    # 20% 未达阈值 → 不占位
         self.assertNotIn("corefile 目录", text)             # 5 项未达阈值 → 不占位
 
@@ -528,7 +529,7 @@ class TestConsoleWindow(unittest.TestCase):
         from vmgui.core.probe import Probe
         win = self._window()
         win._probe = Probe(values={"uptime": "100.0"}, channel="ssh")
-        self.assertIn("应用 未知", win._status_text(R.Decision()))     # 这一轮没带回 apps
+        self.assertIn("应用 暂无数据", win._status_text(R.Decision()))     # 这一轮没带回 apps
 
         win._probe = Probe(values={"uptime": "100.0", "apps": "-", "apps_bad": ""},
                            channel="ssh")
@@ -553,25 +554,25 @@ class TestConsoleWindow(unittest.TestCase):
         """
         import time
         win = self._window()
-        self.assertEqual(win.lbl_rate.text(), "取帧 —")        # ① 一帧没收到 = 没量过
+        self.assertEqual(win.lbl_rate.text(), "画面间隔 —")        # ① 一帧没收到 = 没量过
 
         win._frame_gaps.extend([200.0, 220.0, 240.0])
         win._last_frame_t = time.monotonic()
         win._refresh_rate_label()
-        self.assertEqual(win.lbl_rate.text(), "取帧 220 ms（200~240）")   # ② 在流
+        self.assertEqual(win.lbl_rate.text(), "画面间隔 220 ms（200~240）")   # ② 在流
 
         win._last_frame_t = time.monotonic() - 1.0
         win._refresh_rate_label()
-        self.assertEqual(win.lbl_rate.text(), "取帧 220 ms（200~240）")   # 慢但活着：不翻脸
+        self.assertEqual(win.lbl_rate.text(), "画面间隔 220 ms（200~240）")   # 慢但活着：不翻脸
 
         win._last_frame_t = time.monotonic() - 30
         win._rate_timer.timeout.emit()      # 走**真接线**：断流后就是这一敲救场
-        self.assertEqual(win.lbl_rate.text(), "取帧 停了 30 s")           # ③ 断了
+        self.assertEqual(win.lbl_rate.text(), "画面间隔 停了 30 s")           # ③ 断了
         self.assertNotIn("220 ms", win.lbl_rate.text())
 
         win._paused = True
         win._refresh_rate_label()
-        self.assertEqual(win.lbl_rate.text(), "取帧 暂停")                # ④ 用户按的优先
+        self.assertEqual(win.lbl_rate.text(), "画面间隔 暂停")                # ④ 用户按的优先
 
     def test_pause_boundary_is_not_a_frame_interval(self):
         """暂停期间强制抓的那一帧，间隔里装着**整段暂停时长**，不许当节奏样本。
@@ -636,10 +637,10 @@ class TestConsoleWindow(unittest.TestCase):
         self.assertFalse(win.canvas.has_frame)
         self.assertEqual(win.canvas.oriented_size(), (800, 254))    # 兜底确实是它
         text = win._status_text(R.Decision())
-        self.assertIn("面板 960×480", text)                      # 读的是**本包声明**
+        self.assertIn("画面 —（声明 960×480）", text)                    # 读的是**本包声明**
         self.assertNotIn("800×254", text)                        # 不许把上一会话的尺寸顶过来
         self.assertNotIn("（上次）", text)
-        self.assertNotIn("帧 960×480", text)
+        self.assertNotIn("画面 960×480（上次）", text)
 
     def test_status_bar_path_spawns_no_process(self):
         """#Q60 的护栏：状态栏**每帧**建一次，这条路径上 spawn 一个进程 = 界面卡死。
@@ -677,7 +678,7 @@ class TestConsoleWindow(unittest.TestCase):
         self.assertIn("虚拟热点：未开", note)
         self.assertIn("sn 空", note)
         self.assertIn("uuid 空", note)
-        self.assertIn("都可能是原因", note)
+        self.assertIn("；设备身份：", note)
         self.assertEqual(identity_note({}), "")
 
     def test_identity_note_marks_unknown_not_empty(self):
@@ -695,7 +696,7 @@ class TestConsoleWindow(unittest.TestCase):
         """
         from vmgui.console.window import app_adapt_note
         self.assertEqual(app_adapt_note({}), "")
-        self.assertIn("没带回 `apps` 这个键", app_adapt_note({"uptime": "1"}))
+        self.assertIn("暂无 apps 数据", app_adapt_note({"uptime": "1"}))
         dash = app_adapt_note({"apps": "-"})
         self.assertIn("没有应用注册表", dash)
         self.assertIn("不判", dash)
@@ -715,7 +716,7 @@ class TestConsoleWindow(unittest.TestCase):
         bad = app_adapt_note({"apps": "22", "apps_bad": "2", "apps_ids": " 111 222",
                               "apps_at": " /a /b"})
         self.assertIn("没图标", bad)
-        self.assertIn("黑屏", bad)
+        self.assertIn("打不开", bad)
         self.assertIn("「文件」页", bad)                     # 出口得指得着
 
     def test_app_missing_ls_cmd_only_takes_absolute_paths(self):
@@ -1119,8 +1120,8 @@ class TestFileTransfer(unittest.TestCase):
         self.assertEqual(_size_text(381 * 1024 ** 2), "381.0 MiB")
         self.assertEqual(_size_text(4 * 1024 ** 3), "4.0 GiB")
         self.assertIn("还剩 380.8 MiB", space_note("/userdata", 399319040))  # a6pro 真机那个数
-        self.assertIn("未知", space_note("/userdata", None))
-        self.assertIn("未知", space_note("/userdata", -1))
+        self.assertIn("暂无数据", space_note("/userdata", None))
+        self.assertIn("暂无数据", space_note("/userdata", -1))
 
     def test_bundle_collects_what_exists_and_marks_the_rest_missing(self):
         """取证包（`42` §1 ③）：**纯读、只写宿主**；取不到的东西记成"缺失"，
@@ -1359,9 +1360,12 @@ class TestMachineOverrides(unittest.TestCase):
         td = tempfile.mkdtemp()
         img = os.path.join(td, "state-x6pro.img")
         saved_for, saved_run, saved_vm = d.state_img_for, d.subprocess, d.vm_running
+        saved_img = d.QEMU_IMG
+        d.QEMU_IMG = "qemu-img"
 
         def restore():
             d.state_img_for, d.subprocess, d.vm_running = saved_for, saved_run, saved_vm
+            d.QEMU_IMG = saved_img
             shutil.rmtree(td, True)
         self.addCleanup(restore)
         d.state_img_for = lambda name: img
@@ -1404,6 +1408,17 @@ class TestMachineOverrides(unittest.TestCase):
         self.assertEqual(seen["argv"][1:], ["resize", "-f", "raw", img, "4M"])
         self.assertIn("盘文件 0 → 4 MiB", note)
         self.assertIn("resize2fs /dev/vdb", note)
+
+    def test_grow_without_qemu_img_reports_install_hint(self):
+        """宿主没有 qemu-img：先报安装/指定路径提示，不碰状态盘。"""
+        d = self.d
+        saved = d.QEMU_IMG
+        self.addCleanup(setattr, d, "QEMU_IMG", saved)
+        d.QEMU_IMG = ""
+        rc, note = d.grow_state_image("x6pro", 1024)
+        self.assertEqual(rc, 1)
+        self.assertIn("找不到 qemu-img", note)
+        self.assertIn("DICTPEN_QEMU_IMG", note)
 
 
 class TestSerialTail(unittest.TestCase):
@@ -1828,7 +1843,7 @@ class TestPackSwitcher(unittest.TestCase):
         self.assertEqual(len(threads), 1, "确认之后只该起「关机」那一趟，不许顺手起机")
         self.assertEqual(win.pack, "x7")
         self.assertEqual(win._pending_pack, "")
-        self.assertIn("关机：rc=0", win.cmdlog.toPlainText())
+        self.assertIn("关机完成", win.cmdlog.toPlainText())
         self.assertIn("目标已切换为 x7", win.cmdlog.toPlainText())
         self.assertEqual(Box.default, "取消", "默认键不能落在「停掉正在看的这台」上（#15/#71）")
         self.assertIn("x6pro", Box.informative)
@@ -1879,7 +1894,7 @@ class TestPackSwitcher(unittest.TestCase):
         win.btn_pack.showMenu = lambda: shown.append(1)
         win._start_clicked()
         self.assertEqual(shown, [1], "该把「设备」菜单展开，而不是把人支去命令行")
-        self.assertIn("请先在「设备」中选择", win.cmdlog.toPlainText())
+        self.assertIn("固件包可用", win.cmdlog.toPlainText())
         self.assertNotIn("--pack", win.cmdlog.toPlainText())
 
     def test_start_with_only_one_ready_pack_picks_it_and_says_so(self):
@@ -1934,7 +1949,7 @@ class TestPackSwitcher(unittest.TestCase):
         win = self._window()
         self._feed(win, running=False)
         _title, body, _actions = win._empty_content(win._decision)
-        self.assertIn("目标设备", body)
+        self.assertIn("目标固件包", body)
         self.assertIn("x6pro", body)
 
     def test_f11_toggles_fullscreen_instead_of_pressing_the_pen(self):
@@ -2155,7 +2170,7 @@ class TestConsoleFast(unittest.TestCase):
         self._patch_fast(win, ready=False, running=False)
         self._feed(win, running=False)
         self.assertFalse(win.act_fast.isEnabled())
-        self.assertIn("请先使用「保存快照」", win.act_fast.toolTip())
+        self.assertIn("尚未创建快照", win.act_fast.toolTip())
 
     def test_fast_start_calls_up_fast(self):
         from vmgui.console import window as W
@@ -2215,26 +2230,37 @@ def _make_box(picked):
         buttons = {}
         default = None
         informative = ""
+        text = ""
         title = ""
+        instances = []
 
         def __init__(self, parent=None):
             self._b = {}
+            self.text = ""
+            self.title = ""
+            self.informative = ""
+            self.buttons = []
+            type(self).instances.append(self)
 
         def setIcon(self, *_a):                                   # noqa: N802
             pass
 
         def setWindowTitle(self, text):                           # noqa: N802
+            self.title = text
             type(self).title = text
 
-        def setText(self, *_a):                                   # noqa: N802
-            pass
+        def setText(self, text, *_a):                             # noqa: N802
+            self.text = text
+            type(self).text = text
 
         def setInformativeText(self, text):                       # noqa: N802
+            self.informative = text
             type(self).informative = text
 
         def addButton(self, text, role):                          # noqa: N802
             btn = _FakeButton(text, role)
             self._b[text] = btn
+            self.buttons.append(btn)
             type(self).buttons[text] = role
             return btn
 
@@ -2619,7 +2645,7 @@ class TestConsoleSndCancel(unittest.TestCase):
         win = self._window()
         win._snd_render({"absent": True, "card": "", "desc": "", "vol": None,
                          "muted": False, "ctl": ""})
-        self.assertIn("快速启动", win.lbl_snd.text())
+        self.assertIn("冷启动", win.lbl_snd.text())
         self.assertFalse(win.sld_vol.isEnabled())
         self.assertFalse(win._snd_buttons[1].isEnabled())
 
