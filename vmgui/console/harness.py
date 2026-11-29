@@ -25,6 +25,8 @@ import tomllib
 import wave
 from typing import Optional
 
+from . import texts as T
+
 
 def _load_dpctl():
     """把 `scripts/dpctl.py` 当模块载入 —— 模块级只做 sys.path 插入 + import。"""
@@ -42,6 +44,11 @@ DPCTL = _load_dpctl()
 
 ROOT = DPCTL.ROOT
 VM = DPCTL.VM
+
+# dpctl 参数与取证包文件名是内部 token，不是用户文案（A2）。
+FLAG_FRESH = "--fresh"
+FLAG_RESCUE = "--rescue"
+FLAG_NO_SCAN = "--no-scan"
 SERIAL_LOG = DPCTL.SERIAL_LOG
 CONSOLE_PID_FILE = DPCTL.CONSOLE_PID_FILE
 # 控制台里的「启动时启用扫描翻译」开关（存在 = 下次冷启动跳过预加载）。
@@ -399,9 +406,9 @@ def run_dpctl(args: list, timeout: int = 300) -> tuple[int, str]:
         p = subprocess.run(_argv(args), cwd=ROOT, capture_output=True, timeout=timeout)
         out = (p.stdout + p.stderr).decode("utf-8", "replace")
     except subprocess.TimeoutExpired:
-        return 124, f"dpctl {' '.join(args)} 超时（{timeout}s）"
+        return 124, T.cmd_command_timeout(' '.join(args), timeout)
     except OSError as e:
-        return 1, f"启动 dpctl 失败: {e}"
+        return 1, T.status_launch_failed(e)
     try:
         with open(log, "ab") as f:
             f.write(("\n$ dpctl " + " ".join(args) + "\n" + out).encode())
@@ -446,7 +453,7 @@ class GuestJob:
     def run(self) -> tuple[int, str]:
         with self._lock:
             if self.canceled.is_set():
-                return 130, "已中断"
+                return 130, T.STATUS_INTERRUPTED_STATE
             kw = {}
             if os.name == "nt":
                 kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -466,12 +473,12 @@ class GuestJob:
             _kill_tree(p.pid)
             data, _ = p.communicate()
             rc, out = 124, (data or b"").decode("utf-8", "replace")
-            out += f"\ndpctl {' '.join(self.args)} 超时（{self.timeout}s）"
+            out += T.status_command_timeout(' '.join(self.args), self.timeout)
         except OSError as e:
-            rc, out = 1, f"启动 dpctl 失败: {e}"
+            rc, out = 1, T.status_launch_failed(e)
         if self.canceled.is_set():
             rc = 130
-            out = (out or "") + "\n已中断"
+            out = (out or "") + T.STATUS_INTERRUPTED_LOG
         try:
             with open(os.path.join(VM, "console-dpctl.log"), "ab") as f:
                 f.write(("\n$ dpctl " + " ".join(self.args) + "\n" + out).encode())
@@ -522,11 +529,11 @@ def start_vm(pack: Optional[str], fresh: bool = False,
     if pack:
         args += ["--pack", pack]
     if fresh:
-        args.append("--fresh")
+        args.append(FLAG_FRESH)
     if rescue:
-        args.append("--rescue")
+        args.append(FLAG_RESCUE)
     if not (scan_enabled() if scan is None else scan):
-        args.append("--no-scan")
+        args.append(FLAG_NO_SCAN)
     return run_dpctl(args, timeout=600)
 
 
@@ -581,7 +588,7 @@ def state_image(pack: Optional[str]) -> tuple[str, int]:
 def format_size(n: int) -> str:
     """字节 → 人读得懂的一行（MiB / GiB）。弹窗与日志共用同一份口径。"""
     if n <= 0:
-        return "还没有状态盘"
+        return T.STATUS_NO_STATE_IMAGE_STATE
     mib = n / (1024 * 1024)
     return f"{mib / 1024:.1f} GiB" if mib >= 1024 else f"{mib:.0f} MiB"
 
@@ -593,13 +600,13 @@ def backup_state_image(pack: Optional[str]) -> tuple[str, str]:
     """
     src, size = state_image(pack)
     if not src or not size:
-        return "", "没有状态盘可留档（首次启动会新建一份）"
+        return "", T.STATUS_NO_STATE_IMAGE_BACKUP_STATE
     dst = src + ".bak"
     try:
         shutil.copyfile(src, dst)
     except OSError as e:
-        return "", f"留档失败：{e}"
-    return dst, f"已留档 {os.path.basename(dst)}（{format_size(size)}）"
+        return "", T.status_backup_failed(e)
+    return dst, T.status_backup_done(os.path.basename(dst), format_size(size))
 
 
 def start_vm_fresh(pack: Optional[str]) -> tuple[int, str]:
@@ -615,13 +622,13 @@ def restart_vm(pack: Optional[str]) -> list:
     为什么不是一条命令中间不暴露：`33~185 s` 的起机期正是状态栏最有信息量的一段
     （判据/警告/触摸灯都在那段时间变化），藏起来等于把最有用的读数抹掉。
     """
-    steps = [("关机", ["down"])]
+    steps = [(T.STATUS_ACTION_STOP_LOG, ["down"])]
     up = ["up", "--display", "none"]
     if pack:
         up += ["--pack", pack]
     if not scan_enabled():
-        up.append("--no-scan")
-    steps.append(("启动", up))
+        up.append(FLAG_NO_SCAN)
+    steps.append((T.STATUS_ACTION_START_LOG, up))
     done = []
     for label, argv in steps:
         rc, out = run_dpctl(argv, timeout=600)
@@ -678,7 +685,7 @@ def backup_remote(remote: str) -> str:
     if rc != 0 or "backup:" not in out:
         return ""
     note = out.split("backup:", 1)[1].strip().splitlines()[0]
-    return f"已留档 {note}"
+    return T.status_backup_done_note(note)
 
 
 MINIAPP_INSTALL_BIN = "miniapp_cli"
@@ -798,11 +805,17 @@ def guest_grow_fs() -> tuple[int, str]:
     `resize2fs` 在 `/sbin`（busybox 那套里没有 `fsck.ext4`/`losetup`，别照着宿主习惯猜）。
     """
     rc, out = DPCTL.guest_run(f"resize2fs {GUEST_STATE_DEV}", timeout=60)
-    return rc, (out.strip() or "（guest 一个字都没回）")
+    return rc, (out.strip() or T.STATUS_GUEST_NO_OUTPUT_STATE)
 
 
 
 BUNDLE_SERIAL_LINES = 400
+
+BUNDLE_FILE_SERIAL = "serial-tail.log"
+BUNDLE_FILE_PROBE = "probe.txt"
+BUNDLE_FILE_SHOT = "screen.png"
+BUNDLE_FILE_PACK = "pack.toml"
+BUNDLE_FILE_README = "README.txt"
 
 
 def bundle_dir(pack: Optional[str]) -> str:
@@ -833,46 +846,40 @@ def make_bundle(pack: Optional[str], dest_dir: Optional[str] = None, *,
 
     tail = serial_tail(serial_lines)
     if tail.strip():
-        with open(os.path.join(dest, "serial-tail.log"), "w", encoding="utf-8") as f:
+        with open(os.path.join(dest, BUNDLE_FILE_SERIAL), "w", encoding="utf-8") as f:
             f.write(tail)
-        written.append("serial-tail.log")
+        written.append(BUNDLE_FILE_SERIAL)
     else:
-        missing.append("串口尾（vm\\serial.log 现在没有内容）")
+        missing.append(T.STATUS_BUNDLE_SERIAL_MISSING_STATE)
 
     if probe_values is not None:
-        with open(os.path.join(dest, "probe.txt"), "w", encoding="utf-8") as f:
-            f.write(f"# 通道={probe_ok or '既不是 ssh 也不是 serial'}\n")
+        with open(os.path.join(dest, BUNDLE_FILE_PROBE), "w", encoding="utf-8") as f:
+            f.write(T.status_probe_header(probe_ok or T.STATUS_PROBE_CHANNEL_UNKNOWN_STATE))
             for k in sorted(probe_values):
                 f.write(f"{k}={probe_values[k]}\n")
-        written.append("probe.txt")
+        written.append(BUNDLE_FILE_PROBE)
     else:
-        missing.append("探针 values（这一轮没采到）")
+        missing.append(T.STATUS_BUNDLE_PROBE_MISSING_STATE)
 
-    shot = os.path.join(VM, "screen.png")
+    shot = os.path.join(VM, BUNDLE_FILE_SHOT)
     if os.path.exists(shot):
-        shutil.copyfile(shot, os.path.join(dest, "screen.png"))
-        written.append("screen.png")
+        shutil.copyfile(shot, os.path.join(dest, BUNDLE_FILE_SHOT))
+        written.append(BUNDLE_FILE_SHOT)
     else:
-        missing.append("最近存图（还没按过「存图」）")
+        missing.append(T.STATUS_BUNDLE_SHOT_MISSING_STATE)
 
-    toml = os.path.join(ROOT, "packs", pack, "pack.toml") if pack else ""
+    toml = os.path.join(ROOT, "packs", pack, BUNDLE_FILE_PACK) if pack else ""
     if toml and os.path.exists(toml):
-        shutil.copyfile(toml, os.path.join(dest, "pack.toml"))
-        written.append("pack.toml")
+        shutil.copyfile(toml, os.path.join(dest, BUNDLE_FILE_PACK))
+        written.append(BUNDLE_FILE_PACK)
     else:
-        missing.append(f"包声明（packs/{pack or '?'}/pack.toml 不在）")
+        missing.append(T.status_bundle_pack_missing(pack or '?'))
 
-    written.append("README.txt")                # 它自己也算一件（清单要如实）
-    with open(os.path.join(dest, "README.txt"), "w", encoding="utf-8") as f:
-        f.write("词典笔控制台 · 取证包\n")
-        f.write(f"包：{pack or '（还不知道是哪个包）'}\n")
-        f.write(f"时间：{time.strftime('%Y-%m-%d %H:%M:%S')}\n")
-        f.write(f"VM：{'在跑' if vm_running() else '没在跑'}\n")
-        f.write(f"串口行数上限：{serial_lines}\n\n")
-        f.write("清单：\n" + "".join(f"  {n}\n" for n in written))
-        f.write("\n缺失：\n" + ("".join(f"  {n}\n" for n in missing) if missing else "  （无）\n"))
-        f.write("\n这份包只有只读信息：串口尾、探针读数、最近一张存图、包声明。\n")
-        f.write("不包含设备身份（sn/uuid 只留尾号）、不包含 license、不包含状态盘。\n")
+    written.append(BUNDLE_FILE_README)                # 它自己也算一件（清单要如实）
+    with open(os.path.join(dest, BUNDLE_FILE_README), "w", encoding="utf-8") as f:
+        f.write(T.status_bundle_readme(
+            pack, time.strftime('%Y-%m-%d %H:%M:%S'), vm_running(),
+            serial_lines, written, missing))
     return dest, written, missing
 
 

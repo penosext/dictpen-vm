@@ -40,6 +40,7 @@ from ..input.keymap import KeyMapper
 from ..view import scaling
 from ..view.canvas import Canvas
 from . import harness
+from . import texts as T
 
 log = vlog.get("console")
 
@@ -57,24 +58,26 @@ RATE_TICK_MS = 1000           # 只为重估「取帧」一格：断流后没有
 # 误判成用户接管，从此窗口不再跟着 guest 分辨率走。
 RESIZE_TOLERANCE_PX = 16
 
-TOOLTIPS = {"启动": "dpctl up --pack <名> --display none（控制台自己占 QMP）；"
-                    "起的是工具条「设备」那颗上选着的这台",
-            "关机": "dpctl down（先请 guest poweroff，超时才收进程）",
-            "重启": "关机后立刻按同包再起一次（不抹状态盘）",
-            "截图": "通过 QMP 获取 PNG 截图（比 PPM 小 8.6 倍）",
-            "设备": "选择控制台要管理的设备；选择后不会自动启动，请按「启动」。\n"
-                    "缺少镜像的设备灰显且不可选；虚拟机运行期间不可切换（各设备使用独立状态盘与端口），"
-                    "确认框提供「关闭并切换」。",
-            "左上角返回": "按面板比例点击左上角返回位置；用于没有返回控件的拦截页"
-                          "（键盘 Esc/Backspace 无效）",
-            "暂停画面": "停下来看一帧；再按一次继续（继续时会立刻补一帧）",
-            "扫描翻译": "下次「启动」时是否让客机预加载「查词翻译」的扫描页；"
-                        "关掉能更快到首页（约 2 秒）。「快速启动」固定不预加载，不受此开关影响。",
-            "抽屉": "展开/收起右侧（Tab）"}
+# 内部键与日志格式：不是用户文案，窗口层自己命名（A2）。
+KEY_DISK_FULL = "disk-full:"
+BRANCH_DISK_PCT_CORE = "pct+core"
+BRANCH_DISK_PCT = "pct"
+BRANCH_DISK_CORE = "core"
+LOG_FRAME_SIZE_MISMATCH = "尺寸 %dx%d 与我们的 %dx%d 差得超过 %d px → 视为用户接管"
+
+TOOLTIPS = {T.TB_START_BTN: T.TIP_START_TIP,
+            T.TB_STOP_BTN: T.TIP_STOP_TIP,
+            T.TB_RESTART_BTN: T.TIP_RESTART_TIP,
+            T.TB_SHOT_BTN: T.TIP_SHOT_TIP,
+            T.TB_DEVICE_BTN: T.TIP_DEVICE_TIP,
+            T.TB_ESCAPE_BTN: T.TIP_BACK_TIP,
+            T.TB_PAUSE_LABEL: T.TIP_PAUSE_TIP,
+            T.TB_SCAN_BTN: T.TIP_SCAN_TIP,
+            T.TB_DRAWER_KEY_BTN: T.TIP_DRAWER_TIP}
 
 # `39` §2 #2 / §5 #8：面板里那行引导**不许**出现 `dpctl`（人不知道它是什么）。
-SHELL_PLACEHOLDER = "在这里输入 guest 命令，回车执行 · 例：uptime"
-SHELL_INPUT_PLACEHOLDER = "输入 guest 命令，回车执行"
+SHELL_PLACEHOLDER = T.CMD_SHELL_PLACEHOLDER
+SHELL_INPUT_PLACEHOLDER = T.CMD_SHELL_INPUT_PLACEHOLDER
 
 # 「文件」页的默认落点：文档里那条 canonical 例子就是 `/userdata`（`dpctl put a.txt /userdata/a.txt`）。
 # ⚠ 它**就是状态盘**，所以这一页必须一直显示"还剩多少"（`42` §2.2）。
@@ -83,7 +86,7 @@ FILE_DEFAULT_DIR = "/userdata"
 # 「装 miniapp」那一行（人点名要的功能）：只吃 `.amr`、落点固定 `/userdata/<原名>`、
 # **落地成功了才发安装命令**。对话框过滤器就写这一个类型 —— 这一行不是通用文件行，
 # 别的文件要用上面那行「放进去」（误选一个 `.so` 装下去是要改设备的）。
-AMR_FILTER = "miniapp 包 (*.amr)"
+AMR_FILTER = T.FILE_AMR_FILTER_STATE
 AMR_SUFFIX = ".amr"
 
 # Q49 那条警告的出口 `看这个目录` 填的是**列目录的命令**，不是「文件」页"取回来"那格的路径。
@@ -119,10 +122,7 @@ def fresh_warning_text(pack: str, path: str, size: int) -> str:
     """
     name = os.path.basename(path) if path else f"state-{pack}.img"
     where = f"vm\\{name}（{harness.format_size(size)}）"
-    return (f"这会把这一台（{pack}）的状态盘 {where} 删掉重建 —— 只影响这一台，\n"
-            f"别的包的 state-*.img 不受影响。\n\n"
-            f"盘上的东西（/userdata 的配置与已下载内容、/userdisk 的应用与档案）会全部丢失，\n"
-            f"不可恢复。重建前会自动复制一份 {name}.bak 留档。")
+    return (T.err_fresh_warning_body(pack, where, name))
 
 
 def disk_full_note(pct, core) -> tuple[str, str]:
@@ -136,13 +136,15 @@ def disk_full_note(pct, core) -> tuple[str, str]:
     over_pct = pct is not None and pct >= R.DEGRADE_STATE_PCT
     over_core = core is not None and core > R.DEGRADE_CORE
     if over_pct and over_core:
-        return (f"状态盘快满：{pct}%　／　/userdisk/corefile 堆了 {core} 项", "pct+core")
+        return (T.status_disk_usage_note(BRANCH_DISK_PCT_CORE, pct=pct,
+                                        core=core), BRANCH_DISK_PCT_CORE)
     if over_pct:
-        return (f"状态盘快满：{pct}%　→　要腾空间先清 /userdisk/corefile", "pct")
-    tail = (f"盘只用了 {pct}%，不是故障" if pct is not None
-            else "盘用了多少这一轮没采到")
-    return (f"/userdisk/corefile 堆了 {core} 项 —— 这里面多半不是 core 转储"
-            f"（a6pro 实测 750 项、真 core 0 个，全是 Capframe 日志）；{tail}", "core")
+        return (T.status_disk_usage_note(BRANCH_DISK_PCT, pct=pct),
+                BRANCH_DISK_PCT)
+    tail = (T.status_disk_usage_note('low', pct=pct) if pct is not None
+            else T.STATUS_DISK_SAMPLE_MISSING_STATE)
+    return (T.status_disk_usage_note(BRANCH_DISK_CORE, core=core, tail=tail),
+            BRANCH_DISK_CORE)
 
 
 def identity_note(values: dict) -> str:
@@ -155,18 +157,16 @@ def identity_note(values: dict) -> str:
     if not values:
         return ""
     ap = P.ap_state(values)
-    ap_txt = {"up": "已开", "cfg": "配了但 hostapd 没起来",
-              "off": "未开（这个包没开虚拟热点）"}.get(ap, "未知（这轮没采到）")
+    ap_txt = {"up": T.MACHINE_AP_UP_LABEL, "cfg": T.MACHINE_AP_CONFIGURED_LABEL,
+              "off": T.MACHINE_AP_DISABLED_LABEL}.get(ap, T.MACHINE_AP_UNKNOWN_LABEL)
 
     def one(tail) -> str:
         if tail is None:
-            return "未知"
-        return "空" if tail == "" else "…" + tail
+            return T.STATUS_UNKNOWN_LABEL
+        return T.STATUS_EMPTY_LABEL if tail == "" else "…" + tail
 
     sn, uuid = P.identity_tail(values)
-    return (f"虚拟热点：{ap_txt}　·　设备身份：sn {one(sn)} / uuid {one(uuid)}"
-            f"　→　进应用若被要求激活，这两件都可能是原因；第三把钥匙（jsapi 加载链）"
-            f"只能看串口/应用日志，界面不给结论。")
+    return (T.machine_identity_note(ap_txt, one(sn), one(uuid)))
 
 
 def app_adapt_note(values: dict) -> str:
@@ -179,19 +179,15 @@ def app_adapt_note(values: dict) -> str:
     if not values:
         return ""
     if "apps" not in values:
-        return "应用体检：这一轮探针没带回 `apps` 这个键（不判）"
+        return T.MACHINE_ADAPT_MISSING_LABEL
     adapt = P.app_adapt(values)
     if adapt is None:
-        return ("应用体检：这台没有应用注册表（`/userdata/miniapp`、`/userdisk/secondary/miniapp`、"
-                "`/userdisk/miniapp` 三棵都找过，没有 `pkg/packages.json`）—— "
-                "没有可体检的对象，不判")
+        return (T.MACHINE_ADAPT_NO_REGISTRY_BODY)
     total, bad, ids, _at = adapt
     if bad == 0:
-        return (f"应用体检：注册表 {total} 条，`app.js.bin` 与注册表声明的图标"
-                f"逐条都在盘上")
+        return (T.machine_adapt_ok(total))
     show = " ".join(ids[:6]) + (" …" if len(ids) > 6 else "")
-    return (f"应用体检：注册表 {total} 条，其中 {bad} 条盘上没有文件（{show}）"
-            f"　→　这些在列表里没图标、点开黑屏。补回来走「文件」页装对应的 .amr")
+    return (T.machine_adapt_broken(total, bad, show))
 
 
 def app_missing_ls_cmd(at) -> str:
@@ -253,8 +249,8 @@ def space_note(path: str, nbytes) -> str:
     **采不到就写"未知"**（#30 同一条：不许把"没采到"显示成 0）。
     """
     if nbytes is None or nbytes < 0:
-        return f"落点 {path} 剩余未知（这一轮没采到）"
-    return f"落点 {path} 还剩 {_size_text(int(nbytes))}"
+        return T.file_space_unknown(path)
+    return T.file_space_known(path, _size_text(int(nbytes)))
 
 
 def amr_target(local: str) -> str:
@@ -284,8 +280,8 @@ def _age_text(age: float) -> str:
     if age < 60:
         return f"{int(age)} s"
     if age < 3600:
-        return f"{int(age // 60)} 分"
-    return f"{int(age // 3600)} 小时"
+        return T.status_uptime_text(int(age // 60), 'min')
+    return T.status_uptime_text(int(age // 3600), 'hour')
 
 
 
@@ -541,7 +537,7 @@ class ConsoleWindow(QMainWindow):
 
     def _set_title(self) -> None:
         """`39` §2 #4：标题里不出现内部词（"设备视图"是 `view` 的名字），只写包名。"""
-        self.setWindowTitle(f"词典笔控制台 · {self.pack}" if self.pack else "词典笔控制台")
+        self.setWindowTitle(T.dlg_main_title(self.pack) if self.pack else T.DLG_MAIN_TITLE)
 
     def _refresh_rate_label(self) -> None:
         """把取帧节奏写成一行读数（`39` §2 #3 / #69）。四档，**每档都只说量到的事**：
@@ -555,22 +551,21 @@ class ConsoleWindow(QMainWindow):
         * `取帧 暂停`：用户自己的动作，优先级最高（否则"暂停"会被"停了"覆盖成故障味）。
         """
         if self._paused:
-            self._set_rate("取帧 暂停")
+            self._set_rate(T.STATUS_RATE_PAUSED_STATE)
             return
         if not self._last_frame_t:
-            self._set_rate("取帧 —")
+            self._set_rate(T.STATUS_RATE_IDLE_STATE)
             return
         age = time.monotonic() - self._last_frame_t
         poll = max(0.005, int(self.cfg.get("display.frame_poll_ms", 30)) / 1000.0)
         if age > max(RATE_STALE_FLOOR_S, RATE_STALE_FACTOR * poll):
-            self._set_rate("取帧 停了 " + _age_text(age))
+            self._set_rate(T.STATUS_RATE_STOPPED_STATE + _age_text(age))
             return
         if not self._frame_gaps:
-            self._set_rate("取帧 —")
+            self._set_rate(T.STATUS_RATE_IDLE_STATE)
             return
         gaps = sorted(self._frame_gaps)
-        self._set_rate(f"取帧 {sum(gaps) / len(gaps):.0f} ms"
-                       f"（{gaps[0]:.0f}~{gaps[-1]:.0f}）")
+        self._set_rate(T.status_rate_line(sum(gaps) / len(gaps), gaps[0], gaps[-1]))
 
     def _set_rate(self, text: str) -> None:
         """只在字**真的变了**时才写标签。心跳是 1 s 一跳，`停了 4 分` 会连着 60 次一模一样，
@@ -581,32 +576,32 @@ class ConsoleWindow(QMainWindow):
         self.lbl_rate.setText(text)
 
     def _build_toolbar(self) -> None:
-        tb = QToolBar("控制台", self)
+        tb = QToolBar(T.TB_CONSOLE_LABEL, self)
         tb.setMovable(False)
         self.addToolBar(tb)
         self.toolbar = tb                       # 算可用区要它的高度
-        self.act_start = self._tb_action(tb, "启动", self._start_clicked)
-        self.act_fast = self._tb_action(tb, "快速启动", self._fast_start_clicked)
-        self.act_fast.setToolTip("从快照恢复上次首页状态（约 6 秒；快照不包含音频）")
-        self.act_fast_save = self._tb_action(tb, "保存快照", self._fast_save_clicked)
-        self.act_fast_save.setToolTip("关机后保存当前状态为快速启动快照（约 1.5 分钟；不包含音频）")
-        self.act_stop = self._tb_action(tb, "关机", self._stop_clicked)
+        self.act_start = self._tb_action(tb, T.TB_START_BTN, self._start_clicked)
+        self.act_fast = self._tb_action(tb, T.TB_FAST_BTN, self._fast_start_clicked)
+        self.act_fast.setToolTip(T.TIP_FAST_TIP)
+        self.act_fast_save = self._tb_action(tb, T.TB_FAST_SAVE_BTN, self._fast_save_clicked)
+        self.act_fast_save.setToolTip(T.TIP_FAST_SAVE_TIP)
+        self.act_stop = self._tb_action(tb, T.TB_STOP_BTN, self._stop_clicked)
         # 「重启」= 看得见两步的 down + up（决策 #71）；「立即断电」在抽屉里（破坏性动词
         # 不该占主区，两颗行为相近的破坏性按钮比一颗更糟 —— 千问否掉了"优雅/强制"并列）。
-        self.act_restart = self._tb_action(tb, "重启", self._restart_clicked)
-        self.act_shot = self._tb_action(tb, "截图", self._shot_clicked)
+        self.act_restart = self._tb_action(tb, T.TB_RESTART_BTN, self._restart_clicked)
+        self.act_shot = self._tb_action(tb, T.TB_SHOT_BTN, self._shot_clicked)
         # 「点左上角」应急键（#74）：触摸链断掉时**唯一不依赖 guest UI 的出口** ——
         # 拦路页（"开始激活"）实测是整页纯黑 + 一颗发光按钮、**无 × 无返回**，
         # 而 `sendkey esc/backspace` 对它零作用（`40` §5.2）。
-        self.act_escape = self._tb_action(tb, "左上角返回", self._escape_clicked)
+        self.act_escape = self._tb_action(tb, T.TB_ESCAPE_BTN, self._escape_clicked)
         # 实体键（Q88/Q90/Q92）：语义键名在这里，具体码**按包**从
         # packs/<名>/patches/vm-keys.env 读（客机 S21vm-keys 读同一份起 uinput）。
         # x6pro: Home 102 / 音量 115,114；s6pro/x5pro: Home 139；s7/a6/a7: Home 102；x7 无。
         # 播放键 164 不摆：厂商 key config 里没有 play_key，固件不建播放模块。
         self._key_actions = {}
-        for _name, _t, _tip in (("home", "Home", "发送实机 Home 键（返回桌面）"),
-                                ("vol_down", "音量－", "发送实机音量减键"),
-                                ("vol_up", "音量＋", "发送实机音量加键")):
+        for _name, _t, _tip in (("home", "Home", T.TB_HOME_TIP),
+                                ("vol_down", T.TB_VOLUME_DOWN_LABEL, T.TB_VOLUME_DOWN_TIP),
+                                ("vol_up", T.TB_VOLUME_UP_LABEL, T.TB_VOLUME_UP_TIP)):
             _act = self._tb_action(tb, _t, lambda _=False, n=_name: self._send_key(n))
             _act.setToolTip(_tip)
             _act.setProperty("tip_ok", _tip)
@@ -617,17 +612,14 @@ class ConsoleWindow(QMainWindow):
         tb.addWidget(spacer)
         # `39` §2 #3：动词到抽屉键之间那条空档白送 —— 放**我们自己量的**取帧节奏，
         # 让人知道"慢在哪"（`38` §1 的反例：不许按"换了 CSS 就不卡"承诺）。
-        self.lbl_rate = QLabel("取帧 —")
+        self.lbl_rate = QLabel(T.TB_RATE_LABEL)
         self.lbl_rate.setObjectName("rate")
         self.lbl_rate.setToolTip(
-            "控制台自己在帧到达处量的间隔（200 ms 是我们请求的节奏，不是承诺）。\n"
-            "取帧 停了 N —— 这段时间**一帧都没收到**，说的是控制台这一侧收没收到，"
-            "不等于客机卡住；要看机器，读状态栏和抽屉。\n"
-            "取帧 暂停 —— 你按的那个开关，不算故障。")
+            T.TIP_RATE_TIP)
         tb.addWidget(self.lbl_rate)
         self._build_zoom_menu(tb)
         self._build_pack_menu(tb)
-        self.act_drawer = self._tb_action(tb, "抽屉 ▾", self._toggle_drawer, checkable=True)
+        self.act_drawer = self._tb_action(tb, T.TB_DRAWER_BTN, self._toggle_drawer, checkable=True)
         self.act_drawer.setShortcut(QKeySequence("Tab"))
         self.act_drawer.setChecked(True)
 
@@ -640,10 +632,10 @@ class ConsoleWindow(QMainWindow):
         """
         self.btn_zoom = QToolButton()
         self.btn_zoom.setPopupMode(QToolButton.InstantPopup)
-        self.btn_zoom.setToolTip("画面缩放：「适合窗口」跟着分辨率自动算，其余是锁定的固定倍率")
+        self.btn_zoom.setToolTip(T.TIP_ZOOM_TIP)
         menu = QMenu(self.btn_zoom)
         self.zoom_actions = {}
-        for label, z in (("适合窗口", None), ("1×", 1.0), ("1.5×", 1.5),
+        for label, z in ((T.TB_ZOOM_FIT_LABEL, None), ("1×", 1.0), ("1.5×", 1.5),
                          ("2×", 2.0), ("3×", 3.0)):
             a = QAction(label, self, checkable=True)
             a.triggered.connect(lambda _=False, zz=z: self._set_zoom(zz))
@@ -655,9 +647,9 @@ class ConsoleWindow(QMainWindow):
 
     def _refresh_zoom_button(self) -> None:
         z = self._zoom
-        self.btn_zoom.setText("缩放 " + ("适合" if z is None else _zoom_text(z)))
+        self.btn_zoom.setText(T.TB_ZOOM_BTN + (T.TB_ZOOM_FIT_BTN if z is None else _zoom_text(z)))
         for label, act in self.zoom_actions.items():
-            act.setChecked((z is None and label == "适合窗口")
+            act.setChecked((z is None and label == T.TB_ZOOM_FIT_LABEL)
                            or (z is not None and label == _zoom_text(z)))
 
     def _set_zoom(self, z) -> None:
@@ -682,7 +674,7 @@ class ConsoleWindow(QMainWindow):
         """
         self.btn_pack = QToolButton()
         self.btn_pack.setPopupMode(QToolButton.InstantPopup)
-        self.btn_pack.setToolTip(TOOLTIPS["设备"])
+        self.btn_pack.setToolTip(TOOLTIPS[T.TB_DEVICE_BTN])
         self.pack_menu = QMenu(self.btn_pack)
         self.btn_pack.setMenu(self.pack_menu)
         self._pack_menu_sig: Optional[tuple] = None
@@ -703,29 +695,28 @@ class ConsoleWindow(QMainWindow):
         self._pack_menu_sig = sig
         self.pack_menu.clear()
         if not self._packs:
-            self.pack_menu.addAction("还没扫到固件包").setEnabled(False)
+            self.pack_menu.addAction(T.MACHINE_PACK_EMPTY_LABEL).setEnabled(False)
         for p in self._packs:
             name = str(p.get("name", "?"))
             ready = bool(p.get("ready"))
             panel = str(p.get("panel") or "")
             a = self.pack_menu.addAction(
                 f"{name}  {panel}" if ready and panel else
-                (name if ready else f"{name}  不可用"))
+                (name if ready else T.machine_pack_line(name)))
             a.setCheckable(True)
             a.setChecked(name == self.pack)
             a.setEnabled(ready)                 # #28：缺镜像的那台不许被选中
             if ready:
                 a.triggered.connect(lambda _=False, n=name: self._pack_chosen(n))
-                a.setToolTip(f"soc {p.get('soc') or '?'} · runtime "
-                             f"{p.get('runtime') or '?'} · 选它不会自己起机")
+                a.setToolTip(T.tip_pack_line(p.get('soc') or '?', p.get('runtime') or '?'))
             else:
                 # 错误串用 packlib 的**原文**（`31-console-copy.md` §8：控制台别自己造文案）
                 bad = list(p.get("missing") or []) + list(p.get("md5_bad") or [])
                 a.setToolTip("；".join(str(x) for x in bad)
-                             if bad else str(p.get("reason") or "镜像不可用"))
+                             if bad else str(p.get("reason") or T.TIP_PACK_UNAVAILABLE_LABEL))
         # 标签里**别自己写 ▾**：`InstantPopup` 的 QToolButton 已经画了一颗箭头，手动再加
         # 就是截图上那种「设备 x5pro ▾ ⌄」双箭头（真窗复核时抓到的）。参照系是「缩放」。
-        self.btn_pack.setText(f"设备 {self.pack or '—'}")
+        self.btn_pack.setText(T.machine_pack_selected(self.pack or '—'))
 
     def _pack_chosen(self, name: str) -> None:
         if not name or name == self.pack:
@@ -746,23 +737,21 @@ class ConsoleWindow(QMainWindow):
         cur = harness.current_pack() or self.pack or "?"
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Question)
-        box.setWindowTitle("切换设备")
-        box.setText(f"当前运行设备为 {cur}，是否切换至 {name}？")
+        box.setWindowTitle(T.DLG_SWITCH_TITLE)
+        box.setText(T.dlg_switch_question(cur, name))
         box.setInformativeText(
-            f"将先关闭 {cur}（约 10–40 秒），再将控制台目标切换为 {name}。\n"
-            f"不会自动启动；请按「启动」。\n"
-            f"两台设备的状态盘、面板尺寸与镜像相互独立，不能同时管理。")
-        ok = box.addButton(f"关闭并切换至 {name}", QMessageBox.AcceptRole)
-        cancel = box.addButton("取消", QMessageBox.RejectRole)
+            T.dlg_switch_body(cur, name))
+        ok = box.addButton(T.dlg_switch_confirm_label(name), QMessageBox.AcceptRole)
+        cancel = box.addButton(T.DLG_CANCEL_BTN, QMessageBox.RejectRole)
         box.setDefaultButton(cancel)
         box.exec()
         if box.clickedButton() is not ok:
-            self._note(f"操作已取消；仍管理 {cur}。")
+            self._note(T.status_switch_cancelled(cur))
             return
         self._pending_pack = name
         self._busy = True
         self.act_start.setEnabled(False)
-        threading.Thread(target=lambda: self.bridge.dpctl.emit("关机", *harness.stop_vm()),
+        threading.Thread(target=lambda: self.bridge.dpctl.emit(T.STATUS_ACTION_STOP_LOG, *harness.stop_vm()),
                          daemon=True).start()
 
     def _apply_pack(self, name: str, announce: bool = True) -> None:
@@ -798,7 +787,7 @@ class ConsoleWindow(QMainWindow):
         self._refresh_pack_menu()      # 打勾与按钮上的包名立刻跟上，不等下一轮探针
         self._sync_key_actions()       # 实体键是**按包**的（只有 x6pro 有 fake-keys.pl）
         if announce:
-            self._note(f"目标已切换为 {name}；按「启动」开机。")
+            self._note(T.machine_apply_note(name))
         self._kick_probe()
 
     def _tb_action(self, tb, text, slot, checkable=False) -> QAction:
@@ -812,7 +801,7 @@ class ConsoleWindow(QMainWindow):
         bar = QStatusBar()
         bar.setFixedHeight(STATUS_BAR_PX)
         bar.setSizeGripEnabled(False)
-        self.lbl_status = QLabel("正在收集状态…")
+        self.lbl_status = QLabel(T.TB_STATUS_LABEL)
         bar.addWidget(self.lbl_status)
         self.setStatusBar(bar)
 
@@ -828,14 +817,14 @@ class ConsoleWindow(QMainWindow):
         head_lay.setContentsMargins(10, 6, 10, 4)
         head_lay.setSpacing(4)
         row1 = QHBoxLayout()
-        self.chk_pause = QCheckBox("暂停画面")
-        self.chk_pause.setToolTip(TOOLTIPS["暂停画面"])
+        self.chk_pause = QCheckBox(T.TB_PAUSE_LABEL)
+        self.chk_pause.setToolTip(TOOLTIPS[T.TB_PAUSE_LABEL])
         self.chk_pause.toggled.connect(self._pause_toggled)
         row1.addWidget(self.chk_pause)
         # 启动前选项：扫描翻译的预加载开关。只影响**下一次冷启动**，所以放在抽屉顶上
         # 与设备操作同一排，而不是混进「配置」页（那里是显示/输入参数）。
-        self.chk_scan = QCheckBox("启动时启用扫描翻译")
-        self.chk_scan.setToolTip(TOOLTIPS["扫描翻译"])
+        self.chk_scan = QCheckBox(T.TB_SCAN_LABEL)
+        self.chk_scan.setToolTip(TOOLTIPS[T.TB_SCAN_BTN])
         self.chk_scan.setChecked(harness.scan_enabled())
         self.chk_scan.toggled.connect(self._scan_toggled)
         row1.addWidget(self.chk_scan)
@@ -845,16 +834,14 @@ class ConsoleWindow(QMainWindow):
         row2 = QHBoxLayout()
         row2.setSpacing(6)
         # 「立即断电」：底层现象是"拔插头"（`dpctl down --force`），不进主区（#71）。
-        self.btn_cut = QPushButton("立即断电")
-        self.btn_cut.setToolTip("不请 guest 关机，直接收 QEMU 进程 —— 相当于拔插头，"
-                                "笔里没写回的东西会丢。日常请用工具条上的「关机」。")
+        self.btn_cut = QPushButton(T.TB_CUT_BTN)
+        self.btn_cut.setToolTip(T.TIP_CUT_TIP)
         self.btn_cut.clicked.connect(self._cut_clicked)
         row2.addWidget(self.btn_cut)
         # `--fresh` 的入口只放这里、且**必须**二次确认（决策 #15/#71）：它抹的是这一台的
         # `vm/state-<包>.img`（最大 8 GiB），不可逆。机身跑着时禁用（盘在用）。
-        self.btn_fresh = QPushButton("重建状态盘…")
-        self.btn_fresh.setToolTip("把这一台的状态盘（/userdata + /userdisk）抹掉重建 —— "
-                                  "不可逆；会自动先复制一份 .bak 留档。需先关机。")
+        self.btn_fresh = QPushButton(T.TB_FRESH_BTN)
+        self.btn_fresh.setToolTip(T.TIP_FRESH_TIP)
         self.btn_fresh.clicked.connect(self._fresh_clicked)
         row2.addWidget(self.btn_fresh)
         row2.addStretch(1)
@@ -863,21 +850,20 @@ class ConsoleWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.serial = self._log_pane()
         self.serial.setMaximumBlockCount(4000)
-        self.tabs.addTab(self.serial, "串口")
+        self.tabs.addTab(self.serial, T.TB_TAB_SERIAL_LABEL)
         self.applog = self._build_applog()
-        self.tabs.addTab(self.applog, "guest 应用")
-        self.tabs.addTab(self._build_shell(), "命令")
-        self.tabs.addTab(self._build_files(), "文件")
-        self.tabs.addTab(self._build_machine(), "配置")
-        self.tabs.addTab(self._build_bt(), "蓝牙")
-        self.tabs.addTab(self._build_snd(), "声音")
-        self.tabs.setTabToolTip(0, "宿主 vm\\serial.log —— 不需要 VM 在跑（决策 #7）")
-        self.tabs.setTabToolTip(2, "在笔里直接跑命令（走 SSH，不占 QMP）")
-        self.tabs.setTabToolTip(3, "取出来 / 放进去 / 装 miniapp（sftp 通道，文件名带空格也安全）")
-        self.tabs.setTabToolTip(4, "这台虚拟机给多少内存 / 几个 vCPU / 多大一块盘"
-                                   "（改的都是**下次起机**的事，跑着改不了）")
-        self.tabs.setTabToolTip(5, "客机内的虚拟蓝牙（不是电脑蓝牙；连不到真实设备，需 USB 直通）")
-        self.tabs.setTabToolTip(6, "把客机的声音送到宿主；快速启动的快照不含音频")
+        self.tabs.addTab(self.applog, T.TB_TAB_APP_LABEL)
+        self.tabs.addTab(self._build_shell(), T.TB_TAB_CMD_LABEL)
+        self.tabs.addTab(self._build_files(), T.TB_TAB_FILE_LABEL)
+        self.tabs.addTab(self._build_machine(), T.TB_TAB_MACHINE_LABEL)
+        self.tabs.addTab(self._build_bt(), T.TB_TAB_BT_LABEL)
+        self.tabs.addTab(self._build_snd(), T.TB_TAB_SOUND_LABEL)
+        self.tabs.setTabToolTip(0, T.TIP_TAB_SERIAL_TIP)
+        self.tabs.setTabToolTip(2, T.TIP_TAB_CMD_TIP)
+        self.tabs.setTabToolTip(3, T.TIP_TAB_FILE_TIP)
+        self.tabs.setTabToolTip(4, T.TIP_TAB_MACHINE_TIP)
+        self.tabs.setTabToolTip(5, T.TIP_TAB_BT_TIP)
+        self.tabs.setTabToolTip(6, T.TIP_TAB_SOUND_TIP)
         # `39` §2 #2：三页全空时别把人扔在一个空画布上 —— 默认停在唯一的**可交互**那页。
         self.tabs.setCurrentIndex(2)
         self.tabs.currentChanged.connect(self._on_tab_changed)
@@ -905,25 +891,21 @@ class ConsoleWindow(QMainWindow):
         # `39` §5 #9：placeholder 会被裁切，长的说明进 tooltip —— 被截断的省略号
         # 会让人以为是自己打错了。
         self.shell_in.setPlaceholderText(SHELL_INPUT_PLACEHOLDER)
-        self.shell_in.setToolTip("例：uptime / ls /userdata / ps  （回车执行）")
+        self.shell_in.setToolTip(T.TIP_SHELL_INPUT_TIP)
         self.shell_in.setClearButtonEnabled(True)
         self.shell_in.returnPressed.connect(self._shell_submit)
 
         # 警告的出口（Q49）：**只在 `disk-full` 在响时出现**，平时整行不占位。
         # 它不删东西、也不自己跑 —— 只把命令填进下面那格，回车由人按（只读、可逆）。
-        self.btn_corefile = QPushButton("看这个目录")
+        self.btn_corefile = QPushButton(T.CMD_COREFILE_BTN)
         self.btn_corefile.setToolTip(
-            "把 `ls -l /userdisk/corefile | head -40` 填到下面那格，**不自动执行**。\n"
-            "这一档数的是目录条目，不是 core 转储（a6pro 实测 750 项里 core 0 个）—— 看一眼就知道。")
+            T.TIP_COREFILE_TIP)
         self.btn_corefile.clicked.connect(self._look_corefile)
         self.btn_corefile.setVisible(False)
         # Q70 那条警告的出口，同一套纪律：**只填格、不自己跑**（回车由人按）。
-        self.btn_apps = QPushButton("看这几个应用")
+        self.btn_apps = QPushButton(T.CMD_APPS_BTN)
         self.btn_apps.setToolTip(
-            "把 `ls -ld <落点…>` 填到下面那格，**不自动执行**。\n"
-            "回 `No such file or directory` 的那些，就是注册表里列着、盘上却没文件的应用 ——\n"
-            "它们在列表里没图标、点开黑屏。补回来走「文件」页装对应的 .amr（预设包在\n"
-            "`/oem/secondary/etc/miniapp/resources/presetpkgs/`）。")
+            T.TIP_APPS_TIP)
         self.btn_apps.clicked.connect(self._look_apps)
         self.btn_apps.setVisible(False)
         row = QHBoxLayout()
@@ -953,45 +935,45 @@ class ConsoleWindow(QMainWindow):
         v.setContentsMargins(10, 8, 10, 8)
         v.setSpacing(4)
 
-        v.addWidget(self._file_label("取回来（笔 → 宿主）"))
+        v.addWidget(self._file_label(T.FILE_GET_GROUP_LABEL))
         self.f_get_remote = QLineEdit("/userdata/")
-        self.f_get_remote.setPlaceholderText("笔里的路径")
+        self.f_get_remote.setPlaceholderText(T.FILE_GET_REMOTE_PLACEHOLDER)
         v.addWidget(self.f_get_remote)
         row = QHBoxLayout()
         row.setSpacing(4)
         self.f_get_local = QLineEdit()
-        self.f_get_local.setPlaceholderText("存到宿主的哪个文件")
+        self.f_get_local.setPlaceholderText(T.FILE_GET_LOCAL_PLACEHOLDER)
         row.addWidget(self.f_get_local, 1)
-        b = QPushButton("选择…")
-        b.setToolTip("挑一个宿主上要存到哪（文件对话框）")
+        b = QPushButton(T.FILE_CHOOSE_DEST_BTN)
+        b.setToolTip(T.TIP_FILES_DEST_TIP)
         b.clicked.connect(self._pick_save_to)
         row.addWidget(b, 0)
         v.addLayout(row)
-        self.btn_get = QPushButton("取回来")
+        self.btn_get = QPushButton(T.FILE_GET_BTN)
         self.btn_get.clicked.connect(self._get_clicked)
         v.addWidget(self.btn_get)
 
-        v.addWidget(self._file_label("放进去（宿主 → 笔）"))
+        v.addWidget(self._file_label(T.FILE_PUT_GROUP_LABEL))
         self.f_put_remote = QLineEdit("/userdata/")
-        self.f_put_remote.setPlaceholderText("笔里的落点")
+        self.f_put_remote.setPlaceholderText(T.FILE_PUT_REMOTE_PLACEHOLDER)
         v.addWidget(self.f_put_remote)
         row2 = QHBoxLayout()
         row2.setSpacing(4)
         self.f_put_local = QLineEdit()
-        self.f_put_local.setPlaceholderText("要放进去的宿主文件")
+        self.f_put_local.setPlaceholderText(T.FILE_PUT_LOCAL_PLACEHOLDER)
         row2.addWidget(self.f_put_local, 1)
-        b2 = QPushButton("选择…")
-        b2.setToolTip("挑一个宿主上要放进去的文件；选完会自动填好落点")
+        b2 = QPushButton(T.FILE_CHOOSE_SOURCE_BTN)
+        b2.setToolTip(T.TIP_FILES_SOURCE_TIP)
         b2.clicked.connect(self._pick_open_from)
         row2.addWidget(b2, 0)
         v.addLayout(row2)
         row3 = QHBoxLayout()
         row3.setSpacing(6)
-        self.btn_put = QPushButton("放进去")
+        self.btn_put = QPushButton(T.FILE_PUT_BTN)
         self.btn_put.clicked.connect(self._put_clicked)
         row3.addWidget(self.btn_put)
-        b3 = QPushButton("看剩余")
-        b3.setToolTip("问一次落点那个盘还剩多少（走 SSH，不占 QMP）")
+        b3 = QPushButton(T.FILE_SPACE_BTN)
+        b3.setToolTip(T.TIP_FILES_SPACE_TIP)
         b3.clicked.connect(self._refresh_space)
         row3.addWidget(b3)
         row3.addStretch(1)
@@ -1006,32 +988,28 @@ class ConsoleWindow(QMainWindow):
         # 文件，回执里那个错误会把人的排查方向带偏到"安装失败"上）。
         # 标题只写"装什么、收哪种文件"：整条链由下面三行自己演（那一格 → 落点 → 按钮），
         # 写成 `A → B → C` 的标题实测 588 px，抽屉窄一点（416 px）就折成两行压住内容。
-        v.addWidget(self._file_label("装 miniapp（.amr）"))
+        v.addWidget(self._file_label(T.FILE_AMR_GROUP_LABEL))
         row_amr = QHBoxLayout()
         row_amr.setSpacing(4)
         self.f_amr_local = QLineEdit()
-        self.f_amr_local.setPlaceholderText("宿主上的 .amr 文件")
-        self.f_amr_local.setToolTip("也可以用下面那颗「选 .amr…」挑；这一格允许自己粘路径")
+        self.f_amr_local.setPlaceholderText(T.FILE_AMR_LOCAL_PLACEHOLDER)
+        self.f_amr_local.setToolTip(T.TIP_AMR_PATH_TIP)
         self.f_amr_local.textChanged.connect(self._sync_amr_target)
         row_amr.addWidget(self.f_amr_local, 1)
-        b_amr = QPushButton("选 .amr…")
-        b_amr.setToolTip("只列 `.amr`；选完这里会写明落到笔里的哪个路径")
+        b_amr = QPushButton(T.FILE_AMR_PICK_BTN)
+        b_amr.setToolTip(T.TIP_AMR_PICK_TIP)
         b_amr.clicked.connect(self._pick_amr)
         row_amr.addWidget(b_amr, 0)
         v.addLayout(row_amr)
-        self.lbl_amr_target = QLabel("落点 —（还没选文件）")
+        self.lbl_amr_target = QLabel(T.FILE_AMR_TARGET_LABEL)
         self.lbl_amr_target.setObjectName("spaceNote")
         self.lbl_amr_target.setWordWrap(True)
         v.addWidget(self.lbl_amr_target)
         row5 = QHBoxLayout()
         row5.setSpacing(6)
-        self.btn_install = QPushButton("推进去并安装")
+        self.btn_install = QPushButton(T.FILE_INSTALL_BTN)
         self.btn_install.setToolTip(
-            "两步连着做：先把文件放进 `/userdata/<原名>`（**覆盖前自动留档**），"
-            "成功了再在笔里跑 `miniapp_cli install /userdata/<原名>`。\n"
-            "回执（命令、rc、输出尾巴）写在下面那格里。"
-            "⚠ `miniapp_cli` 在不在 PATH 本仓没实测过 —— 不在就照原样把 guest 的回执给你，"
-            "控制台不替它猜路径。")
+            T.TIP_INSTALL_TIP)
         self.btn_install.clicked.connect(self._install_clicked)
         row5.addWidget(self.btn_install)
         row5.addStretch(1)
@@ -1041,9 +1019,8 @@ class ConsoleWindow(QMainWindow):
         # 它放在这一页是因为产出的是一个目录/文件 —— 与本页"取/放"同一个心智模型。
         row4 = QHBoxLayout()
         row4.setSpacing(6)
-        self.btn_bundle = QPushButton("导出取证包…")
-        self.btn_bundle.setToolTip("把串口尾、探针读数、最近一张存图、包声明收成一个目录"
-                                   "（只读；不含设备身份/license/状态盘）")
+        self.btn_bundle = QPushButton(T.FILE_BUNDLE_BTN)
+        self.btn_bundle.setToolTip(T.TIP_BUNDLE_TIP)
         self.btn_bundle.clicked.connect(self._bundle_clicked)
         row4.addWidget(self.btn_bundle)
         row4.addStretch(1)
@@ -1053,7 +1030,7 @@ class ConsoleWindow(QMainWindow):
         self.filelog.setReadOnly(True)
         self.filelog.setMaximumBlockCount(2000)
         self.filelog.setPlaceholderText(
-            "（取 / 放 / 装 的结果都写在这里：命令、路径、rc、字节数、留档说明）")
+            T.FILE_LOG_PLACEHOLDER)
         v.addWidget(self.filelog, 1)
         return box
 
@@ -1065,13 +1042,13 @@ class ConsoleWindow(QMainWindow):
 
     def _pick_save_to(self) -> None:
         remote = self.f_get_remote.text().strip()
-        start = os.path.join(harness.VM, os.path.basename(remote) or "从笔里取出来的文件")
-        path, _ = QFileDialog.getSaveFileName(self, "取回来的文件存到哪", start)
+        start = os.path.join(harness.VM, os.path.basename(remote) or T.FILE_GET_DEFAULT_LABEL)
+        path, _ = QFileDialog.getSaveFileName(self, T.FILE_GET_DIALOG_TITLE, start)
         if path:
             self.f_get_local.setText(path)
 
     def _pick_open_from(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "要放进笔里的文件")
+        path, _ = QFileDialog.getOpenFileName(self, T.FILE_PUT_DIALOG_TITLE)
         if not path:
             return
         self.f_put_local.setText(path)
@@ -1082,15 +1059,15 @@ class ConsoleWindow(QMainWindow):
 
     def _pick_amr(self) -> None:
         """只列 `.amr` —— 这一行不是通用文件行，误选一个 `.so` 装下去是要改设备的。"""
-        path, _ = QFileDialog.getOpenFileName(self, "要装的 miniapp（.amr）", "", AMR_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, T.FILE_AMR_DIALOG_TITLE, "", AMR_FILTER)
         if path:
             self.f_amr_local.setText(path)
 
     def _sync_amr_target(self, _ignored=None) -> None:
         """落点那一行**跟着那一格走**：粘进去的路径和选出来的要走同一句显示。"""
         local = self.f_amr_local.text().strip()
-        self.lbl_amr_target.setText(f"落点 {amr_target(local)}" if local
-                                    else "落点 —（还没选文件）")
+        self.lbl_amr_target.setText(T.status_sync_amr_target(amr_target(local)) if local
+                                    else T.FILE_AMR_TARGET_LABEL)
 
     def _file_busy(self, busy: bool) -> None:
         self._file_busy_flag = busy
@@ -1103,7 +1080,7 @@ class ConsoleWindow(QMainWindow):
     def _get_clicked(self) -> None:
         remote, local = self.f_get_remote.text().strip(), self.f_get_local.text().strip()
         if not remote or not local:
-            self._file_log("取回来：笔里的路径和存到哪都要填")
+            self._file_log(T.FILE_GET_EMPTY_LOG)
             return
         self._file_busy(True)
         threading.Thread(target=self._get_worker, args=(remote, local), daemon=True).start()
@@ -1111,15 +1088,15 @@ class ConsoleWindow(QMainWindow):
     def _get_worker(self, remote: str, local: str) -> None:
         rc = harness.get(remote, local)
         note = f"{os.path.getsize(local)} B" if (rc == 0 and os.path.exists(local)) else ""
-        self.bridge.file_op.emit(f"取回来 {remote} → {local}", rc, note)
+        self.bridge.file_op.emit(T.status_get_started(remote, local), rc, note)
 
     def _put_clicked(self) -> None:
         local, remote = self.f_put_local.text().strip(), self.f_put_remote.text().strip()
         if not local or not remote:
-            self._file_log("放进去：本地文件和笔里的落点都要填")
+            self._file_log(T.FILE_PUT_EMPTY_LOG)
             return
         if not os.path.exists(local):
-            self._file_log(f"本地没有这个文件：{local}")
+            self._file_log(T.status_put_missing(local))
             return
         self._file_busy(True)
         threading.Thread(target=self._put_worker, args=(local, remote), daemon=True).start()
@@ -1135,20 +1112,19 @@ class ConsoleWindow(QMainWindow):
 
     def _put_worker(self, local: str, remote: str) -> None:
         rc, note = self._land(local, remote)
-        self.bridge.file_op.emit(f"放进去 {local} → {remote}", rc, note)
+        self.bridge.file_op.emit(T.status_put_started(local, remote), rc, note)
 
     def _install_clicked(self) -> None:
         local = self.f_amr_local.text().strip()
         if not local:
-            self._file_log("装 miniapp：先选一个宿主上的 .amr（也可以把路径粘进那一格）")
+            self._file_log(T.FILE_INSTALL_EMPTY_LOG)
             return
         if not local.lower().endswith(AMR_SUFFIX):
             # 拒绝 + 出口（§7 禁第 2 条：不许只说不行）。这一格旁边就是通用那行。
-            self._file_log(f"这一行只装 `{AMR_SUFFIX}`，现在这个是 {os.path.basename(local)}。"
-                           "别的文件要用上面那行「放进去」。")
+            self._file_log(T.status_install_rejected(AMR_SUFFIX, os.path.basename(local)))
             return
         if not os.path.exists(local):
-            self._file_log(f"本地没有这个文件：{local}")
+            self._file_log(T.status_install_missing(local))
             return
         self._file_busy(True)
         threading.Thread(target=self._install_worker,
@@ -1163,15 +1139,14 @@ class ConsoleWindow(QMainWindow):
         rc, note = self._land(local, remote)
         if rc != 0:
             self.bridge.file_op.emit(
-                f"放进去 {local} → {remote}（安装这一步**没发**）", rc,
-                note + "\n笔里没有这个文件时装它没有意义 —— 先解决传输，"
-                       "再看下面那行按钮重试。")
+                T.status_install_started(local, remote), rc,
+                note + T.FILE_TRANSFER_RETRY_LOG)
             return
         irc, cmd, out = harness.install_miniapp(remote)
         size = os.path.getsize(local)
-        tail = out.strip()[-1200:] or "（guest 一个字都没回）"
+        tail = out.strip()[-1200:] or T.STATUS_GUEST_NO_OUTPUT_STATE
         self.bridge.file_op.emit(cmd, irc,
-                                 f"文件已落地 {size} B ｜ {note or '原本没有同名文件'}\n{tail}")
+                                 T.status_install_done(size, note or T.FILE_KEEP_ORIGINAL_LOG, tail))
 
     def _bundle_clicked(self) -> None:
         """导出取证包：**纯读**，只在宿主上写一个新目录（不碰 QMP、不改任何状态）。"""
@@ -1185,12 +1160,12 @@ class ConsoleWindow(QMainWindow):
                 dest, written, missing = harness.make_bundle(
                     pack, probe_values=values, probe_ok=ok)
                 self.bridge.file_op.emit(
-                    f"导出取证包 → {os.path.relpath(dest, harness.ROOT)}", 0,
-                    f"{len(written)} 件 / 缺 {len(missing)} 件"
+                    T.status_bundle_exported(os.path.relpath(dest, harness.ROOT)), 0,
+                    T.status_bundle_count(len(written), len(missing))
                     + ("：" + "、".join(missing) if missing else ""))
                 open_path(dest)                         # 顺手打开，别让人去找
             except OSError as e:
-                self.bridge.file_op.emit("导出取证包失败", 1, str(e))
+                self.bridge.file_op.emit(T.FILE_BUNDLE_FAIL_LOG, 1, str(e))
             finally:
                 self.btn_bundle.setEnabled(True)
 
@@ -1240,57 +1215,52 @@ class ConsoleWindow(QMainWindow):
         self._m_live: dict = {}
         self._machine_busy = False
 
-        v.addWidget(self._file_label("机器参数（改完要下次起机才生效）"))
-        self.lbl_host = QLabel("宿主 —")
+        v.addWidget(self._file_label(T.MACHINE_PARAMS_LABEL))
+        self.lbl_host = QLabel(T.MACHINE_HOST_LABEL)
         self.lbl_host.setObjectName("spaceNote")
         self.lbl_host.setWordWrap(True)
-        self.lbl_host.setToolTip("给到宿主内存四分之三以上，起得来也会卡（TCG 全在软件里跑）")
+        self.lbl_host.setToolTip(T.TIP_HOST_MEMORY_TIP)
         v.addWidget(self.lbl_host)
 
         self.lbl_mem = QLabel("—")
         self.lbl_mem.setObjectName("spaceNote")
         self.lbl_mem.setWordWrap(True)
-        self.lbl_mem.setToolTip("客机看到的那个数**永远小于** `-m`（内核与保留页要吃掉一截），"
-                                "所以这一格叫「客机看到」，不叫「当前内存」")
+        self.lbl_mem.setToolTip(T.TIP_GUEST_MEMORY_TIP)
         self.f_mem = QLineEdit()
         self.f_mem.setFixedWidth(64)
-        self.f_mem.setToolTip("写成 `512M` / `2G` 这样；清空＝跟着 runtime 默认")
+        self.f_mem.setToolTip(T.TIP_MEMORY_FIELD_TIP)
         self.lbl_smp = QLabel("—")
         self.lbl_smp.setObjectName("spaceNote")
         self.lbl_smp.setWordWrap(True)
         self.f_smp = QLineEdit()
         self.f_smp.setFixedWidth(64)
-        self.f_smp.setToolTip("1~64；TCG 下一个 vCPU 是一条线程，超过宿主核数只会更慢")
-        for lab, val, field, name in (("内存", self.lbl_mem, self.f_mem, "memory"),
+        self.f_smp.setToolTip(T.TIP_SMP_FIELD_TIP)
+        for lab, val, field, name in ((T.MACHINE_MEMORY_LABEL, self.lbl_mem, self.f_mem, "memory"),
                                       ("vCPU", self.lbl_smp, self.f_smp, "smp")):
             row = QHBoxLayout()
             row.setSpacing(4)
             row.addWidget(QLabel(lab))
             row.addWidget(val, 1)
             row.addWidget(field)
-            btn = QPushButton("改")
-            btn.setToolTip(f"只改这一格（{lab}），另一格不动")
+            btn = QPushButton(T.MACHINE_EDIT_BTN)
+            btn.setToolTip(T.tip_machine_field(lab))
             btn.clicked.connect(lambda _=False, k=name, f=field, n=lab:
                                 self._machine_write(k, f, n))
             row.addWidget(btn)
             v.addLayout(row)
-        self.btn_apply = QPushButton("重启现在生效")
-        self.btn_apply.setToolTip("就是工具条那两步（关机 → 启动），回执写在「命令」页；"
-                                  "起机要 3~6 分钟。没改参数时按它没有意义。")
+        self.btn_apply = QPushButton(T.MACHINE_APPLY_BTN)
+        self.btn_apply.setToolTip(T.TIP_APPLY_TIP)
         self.btn_apply.clicked.connect(self._restart_clicked)
         v.addWidget(self.btn_apply)
 
-        v.addWidget(self._file_label("状态盘（/userdata 在这块盘上）"))
+        v.addWidget(self._file_label(T.MACHINE_DISK_GROUP_LABEL))
         self.lbl_disk = QLabel("—")
         self.lbl_disk.setObjectName("spaceNote")
         self.lbl_disk.setWordWrap(True)
-        self.lbl_disk.setToolTip("`/userdata`、`/userdisk` 都在这块盘上（实测：同一份 ext4，`/state` 挂根、另两个挂子目录）。\n"
-                                 "盘文件＝宿主上那份 .img；客机 fs＝`df` 看到的。\n"
-                                 "两个数本来就差着一截（ext4 元数据），差得**多**才是"
-                                 "扩了盘没跑 `resize2fs`。")
+        self.lbl_disk.setToolTip(T.TIP_DISK_TIP)
         v.addWidget(self.lbl_disk)
         self.lbl_disk_note = QLabel(
-            "扩容改的是 VM 状态盘；x6pro、x7、a6pro、x5pro、s6pro、s7pro 的设置页已通过 shim 跟随，其他机型逐步适配。")
+            T.MACHINE_DISK_NOTE_LABEL)
         self.lbl_disk_note.setWordWrap(True)
         v.addWidget(self.lbl_disk_note)
         row2 = QHBoxLayout()
@@ -1298,23 +1268,21 @@ class ConsoleWindow(QMainWindow):
         self.f_disk = QLineEdit()
         self.f_disk.setFixedWidth(64)
         self.f_disk.setPlaceholderText("MiB")
-        self.f_disk.setToolTip("要扩到的总大小（**只许变大**）；比现在小会被拒绝")
+        self.f_disk.setToolTip(T.TIP_DISK_FIELD_TIP)
         row2.addWidget(self.f_disk)
-        self.btn_grow = QPushButton("扩容…")
-        self.btn_grow.setToolTip("`qemu-img resize`。**VM 停着才做**（跑着换 raw 文件的底＝撕裂）；"
-                                 "只增不减 —— 要变小只有「重建状态盘」那条路（会丢数据）")
+        self.btn_grow = QPushButton(T.MACHINE_GROW_BTN)
+        self.btn_grow.setToolTip(T.TIP_GROW_TIP)
         self.btn_grow.clicked.connect(self._grow_clicked)
         row2.addWidget(self.btn_grow)
         row2.addStretch(1)
         v.addLayout(row2)
-        self.btn_fs = QPushButton("让客机用上多出来的空间")
-        self.btn_fs.setToolTip("在客机里跑 `resize2fs /dev/vdb`（在线扩，**要 VM 在跑**）。\n"
-                               "刚建好的盘、没扩过 → 按它也只是原样回来，不会弄坏数据。")
+        self.btn_fs = QPushButton(T.MACHINE_GROW_GUEST_BTN)
+        self.btn_fs.setToolTip(T.TIP_GROW_GUEST_TIP)
         self.btn_fs.clicked.connect(self._growfs_clicked)
         v.addWidget(self.btn_fs)
 
         self.machlog = self._log_pane(
-            "（这一页的动作写在这里：改了什么、写进哪份文件、扩容的 rc、resize2fs 的回执）")
+            T.MACHINE_LOG_PLACEHOLDER)
         v.addWidget(self.machlog, 1)
         return box
 
@@ -1337,32 +1305,31 @@ class ConsoleWindow(QMainWindow):
         lay = QVBoxLayout(page)
         lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(6)
-        self.lbl_bt = QLabel("还没查过 —— 按「刷新」")
+        self.lbl_bt = QLabel(T.BT_EMPTY_STATE)
         self.lbl_bt.setWordWrap(True)
         lay.addWidget(self.lbl_bt)
         self.lbl_bt_host = QLabel(
-            "客机内的虚拟蓝牙，不是电脑蓝牙：当前只模拟发现，连不到真实耳机/音箱；"
-            "真实设备需要把 USB 蓝牙适配器直通给虚拟机。")
+            T.BT_HOST_NOTE_LABEL)
         self.lbl_bt_host.setWordWrap(True)
         lay.addWidget(self.lbl_bt_host)
         self.lst_bt = QListWidget()
         self.lst_bt.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.lst_bt.setToolTip("客机配对库里的设备；虚拟控制器没有实现连接（真实设备需 USB 直通）")
+        self.lst_bt.setToolTip(T.TIP_BT_PAIRED_TIP)
         lay.addWidget(self.lst_bt, 1)
         row = QHBoxLayout()
         row.setSpacing(6)
         self._bt_buttons = []
         for text, tip, slot in (
-                ("刷新", "读 hci0 状态与配对库（走 guest shell，不占 QMP）",
+                (T.BT_REFRESH_BTN, T.BT_REFRESH_TIP,
                  lambda: self._bt_run("refresh", BT_REPORT_CMD, 40)),
-                ("开", "btmgmt power on + le on（客机 hci0，不是电脑蓝牙）",
+                (T.BT_POWER_ON_BTN, T.BT_POWER_ON_TIP,
                  lambda: self._bt_run("up", BT_UP_CMD, 25)),
-                ("关", "btmgmt power off",
+                (T.BT_POWER_OFF_BTN, "btmgmt power off",
                  lambda: self._bt_run("down", "btmgmt power off 2>&1", 25)),
-                ("扫描 8 秒", "btmgmt --timeout 8 find（不依赖 bluetoothd；只发现模拟设备）",
+                (T.BT_SCAN_BTN, T.BT_SCAN_TIP,
                  lambda: self._bt_run("scan", BT_SCAN_CMD, 30)),
-                ("连接", "虚拟控制器没有实现连接；真实设备需 USB 蓝牙直通", self._bt_connect),
-                ("断开", "虚拟控制器没有实现连接；真实设备需 USB 蓝牙直通", self._bt_disconnect)):
+                (T.BT_CONNECT_BTN, T.BT_CONNECT_TIP, self._bt_connect),
+                (T.BT_DISCONNECT_BTN, T.BT_DISCONNECT_TIP, self._bt_disconnect)):
             b = QPushButton(text)
             b.setToolTip(tip)
             b.clicked.connect(slot)
@@ -1380,13 +1347,13 @@ class ConsoleWindow(QMainWindow):
 
     def _bt_run(self, what: str, cmd: str, timeout: int = 30) -> None:
         if self._bt_busy:
-            self._bt_show("上一条命令尚未返回")
+            self._bt_show(T.BT_BUSY_LABEL)
             return
         if not harness.vm_running():
-            self._bt_show("虚拟机未运行；蓝牙服务在客机内，启动后可查看")
+            self._bt_show(T.BT_VM_STOPPED_LABEL)
             return
         self._bt_busy = True
-        self.lbl_bt.setText("读取中…")
+        self.lbl_bt.setText(T.BT_READING_LABEL)
         threading.Thread(target=self._bt_worker, args=(what, cmd, timeout), daemon=True).start()
 
     def _bt_worker(self, what: str, cmd: str, timeout: int) -> None:
@@ -1401,7 +1368,7 @@ class ConsoleWindow(QMainWindow):
             self._bt_render(parse_bt_report(out))
             return
         if rc != 0:
-            self.lbl_bt.setText(f"{what} 没成（rc={rc}）—— 看下面那格")
+            self.lbl_bt.setText(T.status_bt_action_failed(what, rc))
             return
         self._bt_run("refresh", BT_REPORT_CMD, 40)   # 改完自动再读一遍，省一次点击
 
@@ -1412,32 +1379,32 @@ class ConsoleWindow(QMainWindow):
             it.setData(Qt.UserRole, addr)
             self.lst_bt.addItem(it)
         if rep["absent"]:
-            self.lbl_bt.setText("这台没有蓝牙：客机里没有 hci0 —— 这一页只对带 BT 的机器有用")
+            self.lbl_bt.setText(T.BT_NO_CONTROLLER_LABEL)
             for b in self._bt_buttons[1:]:
                 b.setEnabled(False)
             return
         for b in self._bt_buttons[1:4]:
             b.setEnabled(True)
-        st = {"up": "已开", "down": "没开"}.get(rep["state"], "状态未知")
+        st = {"up": T.BT_POWERED_ON_LABEL, "down": T.BT_POWERED_OFF_LABEL}.get(rep["state"], T.BT_POWER_UNKNOWN_LABEL)
         name = f"（{rep['name']}）" if rep.get("name") else ""
-        line = f"客机虚拟控制器 hci0{name} · {st}" + (f" · {rep['addr']}" if rep["addr"] else "")
-        line += f" · 配对库 {len(rep['devices'])} 台"
+        line = T.bt_controller_line(name, st) + (f" · {rep['addr']}" if rep["addr"] else "")
+        line += T.bt_paired_line(len(rep['devices']))
         if rep["powered_off"]:
-            line += "（控制器未开启；请先按「开」）"
+            line += T.BT_POWER_OFF_HINT_LABEL
         self.lbl_bt.setText(line)
 
     def _bt_selected(self) -> str:
         it = self.lst_bt.currentItem()
         if it is None:
-            self._bt_show("先在列表里选一台")
+            self._bt_show(T.BT_SELECT_DEVICE_LABEL)
             return ""
         return it.data(Qt.UserRole) or ""
 
     def _bt_connect(self) -> None:
-        self._bt_show("虚拟控制器没有实现连接；真实耳机/音箱需要 USB 蓝牙适配器直通")
+        self._bt_show(T.BT_LINK_UNSUPPORTED_LABEL)
 
     def _bt_disconnect(self) -> None:
-        self._bt_show("虚拟控制器没有实现连接；真实耳机/音箱需要 USB 蓝牙适配器直通")
+        self._bt_show(T.BT_LINK_UNSUPPORTED_LABEL)
 
     def _bt_show(self, text: str) -> None:
         self.lbl_bt.setText(text)
@@ -1450,25 +1417,23 @@ class ConsoleWindow(QMainWindow):
         lay = QVBoxLayout(page)
         lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(6)
-        self.lbl_snd = QLabel("还没查过 —— 按「刷新」")
+        self.lbl_snd = QLabel(T.SND_EMPTY_STATE)
         self.lbl_snd.setWordWrap(True)
         lay.addWidget(self.lbl_snd)
         self.lbl_snd_host = QLabel(
-            "宿主输出由系统默认播放设备决定：听不到先查它是否静音或音量为 0"
-            "（Windows 声音设置 / Linux pactl、wpctl）。")
+            T.SND_HOST_NOTE_LABEL)
         self.lbl_snd_host.setWordWrap(True)
         lay.addWidget(self.lbl_snd_host)
         row = QHBoxLayout()
         row.setSpacing(6)
         self._snd_buttons = []
         for text, tip, slot in (
-                ("刷新", "读声卡与音量（amixer；不占 QMP）",
+                (T.SND_REFRESH_BTN, T.SND_REFRESH_TIP,
                  lambda: self._snd_run("refresh", snd_report_cmd(self._snd_card()), 30)),
-                ("测一下", "把 1 秒 440 Hz 放进客机再播 —— 宿主喇叭应该听到一声嘀；"
-                           "播放中选其他操作会中断它", self._snd_test),
-                ("静音", "amixer sset ... mute",
+                (T.SND_TEST_BTN, T.SND_TEST_TIP, self._snd_test),
+                (T.SND_MUTE_BTN, "amixer sset ... mute",
                  lambda: self._snd_run("mute", "amixer -c %d sset '" % self._snd_card() + SND_CTL + "' mute 2>&1")),
-                ("取消静音", "amixer sset ... unmute",
+                (T.SND_UNMUTE_BTN, "amixer sset ... unmute",
                  lambda: self._snd_run("unmute", "amixer -c %d sset '" % self._snd_card() + SND_CTL + "' unmute 2>&1"))):
             b = QPushButton(text)
             b.setToolTip(tip)
@@ -1480,11 +1445,11 @@ class ConsoleWindow(QMainWindow):
         # 音量滑杆：**松手才发**一次 amixer（拖动过程不刷命令）。
         vrow = QHBoxLayout()
         vrow.setSpacing(6)
-        vrow.addWidget(QLabel("客机音量"))
+        vrow.addWidget(QLabel(T.SND_VOLUME_LABEL))
         self.sld_vol = QSlider(Qt.Horizontal)
         self.sld_vol.setRange(0, 100)
         self.sld_vol.setEnabled(False)
-        self.sld_vol.setToolTip("松手发一次 amixer sset（QEMU USB Audio 内部是 0~256 档）")
+        self.sld_vol.setToolTip(T.TIP_VOLUME_SLIDER_TIP)
         self.sld_vol.sliderReleased.connect(lambda: self._snd_volume(self.sld_vol.value()))
         vrow.addWidget(self.sld_vol, 1)
         lay.addLayout(vrow)
@@ -1499,18 +1464,18 @@ class ConsoleWindow(QMainWindow):
         job, self._snd_job = self._snd_job, None
         if job is not None:
             job.cancel()
-            self.snd_out.appendPlainText("上一条已中断")
+            self.snd_out.appendPlainText(T.SND_INTERRUPTED_LOG)
 
     def _snd_run(self, what: str, cmd: str, timeout: int = 30) -> None:
         self._snd_cancel()
         if not harness.vm_running():
-            self.lbl_snd.setText("虚拟机未运行；音频服务在客机内，启动后可查看")
+            self.lbl_snd.setText(T.SND_VM_STOPPED_LABEL)
             return
         self._snd_gen += 1
         gen = self._snd_gen
         job = harness.GuestJob(["sh", "-c", cmd], timeout=timeout)
         self._snd_job = job
-        self.lbl_snd.setText("读取中…")
+        self.lbl_snd.setText(T.SND_READING_LABEL)
         threading.Thread(target=self._snd_worker, args=(gen, what, job),
                          daemon=True).start()
 
@@ -1528,15 +1493,14 @@ class ConsoleWindow(QMainWindow):
             self._snd_render(parse_snd_report(out))
             return
         if rc != 0:
-            self.lbl_snd.setText(f"{what} 没成（rc={rc}）—— 看下面那格")
+            self.lbl_snd.setText(T.status_snd_action_failed(what, rc))
             return
         self._snd_run("refresh", snd_report_cmd(self._snd_card()), 30)   # 改完自动再读一遍
 
     def _snd_render(self, rep: dict) -> None:
         if rep["absent"]:
             self.lbl_snd.setText(
-                "客机没有声卡：快速启动的快照不含音频，或起机时用了 --no-audio。"
-                "要声音请用普通「启动」冷启动。")
+                T.SND_NO_CARD_LABEL)
             for b in self._snd_buttons[1:]:
                 b.setEnabled(False)
             self.sld_vol.setEnabled(False)
@@ -1544,11 +1508,11 @@ class ConsoleWindow(QMainWindow):
         for b in self._snd_buttons[1:]:
             b.setEnabled(True)
         self.sld_vol.setEnabled(True)
-        bits = [f"声卡 card0（{rep['card'] or '?'}）"]
+        bits = [T.snd_card_line(rep['card'] or '?')]
         if rep["desc"]:
             bits.append(rep["desc"])
         if rep["vol"] is not None:
-            bits.append(f"音量 {rep['vol']}%" + ("（静音）" if rep["muted"] else ""))
+            bits.append(T.snd_volume_line(rep['vol']) + (T.SND_MUTED_LOG if rep["muted"] else ""))
             self.sld_vol.blockSignals(True)     # 回填别触发"用户松手"
             self.sld_vol.setValue(rep["vol"])
             self.sld_vol.blockSignals(False)
@@ -1557,11 +1521,11 @@ class ConsoleWindow(QMainWindow):
     def _snd_test(self) -> None:
         self._snd_cancel()
         if not harness.vm_running():
-            self.lbl_snd.setText("虚拟机未运行；音频服务在客机内，启动后可查看")
+            self.lbl_snd.setText(T.SND_VM_STOPPED_LABEL)
             return
         self._snd_gen += 1
         gen = self._snd_gen
-        self.lbl_snd.setText("放测试音…")
+        self.lbl_snd.setText(T.SND_PLAYING_LABEL)
 
         def work() -> None:
             tone = harness.ensure_tone()
@@ -1582,7 +1546,7 @@ class ConsoleWindow(QMainWindow):
             rc2, out2 = job.run()
             if gen != self._snd_gen:
                 return
-            self.bridge.snd.emit(gen, "测试音", rc2 if rc1 == 0 else rc1,
+            self.bridge.snd.emit(gen, T.SND_TEST_TONE_STATE, rc2 if rc1 == 0 else rc1,
                                  (out1 or "") + (out2 or ""))
 
         threading.Thread(target=work, daemon=True).start()
@@ -1614,8 +1578,8 @@ class ConsoleWindow(QMainWindow):
         self.f_disk.setText(str(disk) if disk else "")
         host = harness.DPCTL.host_memory_mb()
         self.lbl_host.setText(
-            (f"宿主 {harness.format_size(host * 1024 * 1024)}" if host else "宿主内存读不出")
-            + f" / {os.cpu_count()} 核"
+            (T.machine_host_line(harness.format_size(host * 1024 * 1024)) if host else T.MACHINE_HOST_UNREADABLE_LABEL)
+            + T.machine_cpu_line(os.cpu_count())
             + (f"　⚠ {err}" if err else ""))
         self._render_machine()
         if ask_guest and not self._machine_busy:
@@ -1637,20 +1601,20 @@ class ConsoleWindow(QMainWindow):
     def _render_machine(self) -> None:
         """两个读数并排写，**缺哪半句就少写哪半句**（没在跑不写 0，读不到不写"无"）。"""
         nxt, live = self._m_next, self._m_live
-        self.lbl_mem.setText(f"下次 {nxt.get('memory', '—')}（{nxt.get('memory_src', '?')}）"
-                             + (f"｜客机看到 {live['mem_mib'] / 1024:.2f} GiB"
+        self.lbl_mem.setText(T.machine_next_reading(nxt.get('memory', '—'), nxt.get('memory_src', '?'))
+                             + (T.machine_guest_memory_line(live['mem_mib'] / 1024)
                                 if live.get("mem_mib") else ""))
-        self.lbl_smp.setText(f"下次 {nxt.get('smp', '—')}（{nxt.get('smp_src', '?')}）"
-                             + (f"｜客机看到 {live['cpu']} 个" if live.get("cpu") else ""))
+        self.lbl_smp.setText(T.machine_next_reading(nxt.get('smp', '—'), nxt.get('smp_src', '?'))
+                             + (T.machine_guest_cpu_line(live['cpu']) if live.get("cpu") else ""))
         disk = nxt.get("disk_mib") or 0
         fs = live.get("fs_mib") or 0
-        txt = f"盘文件 {disk or '—'} MiB"
+        txt = T.machine_disk_file_line(disk or '—')
         if fs:
-            txt += f"｜客机 fs {fs} MiB"
+            txt += T.machine_guest_fs_line(fs)
             if disk and disk - fs > disk // 10:
-                txt += "（差得多 —— 扩了还没用上：按下面那颗）"
+                txt += T.MACHINE_DISK_MISMATCH_LABEL
         elif not live:
-            txt += "｜客机未运行，文件系统不可读"
+            txt += T.MACHINE_DISK_VM_STOPPED_LABEL
         self.lbl_disk.setText(txt)
 
     def _machine_write(self, key: str, field: QLineEdit, name: str) -> None:
@@ -1660,12 +1624,11 @@ class ConsoleWindow(QMainWindow):
         else:
             eff, err = harness.set_machine(self.pack, smp=raw)
         if err:
-            self._machine_note(f"{name} 没改", 1, err)
+            self._machine_note(T.machine_write_failed(name), 1, err)
             return
         self._machine_note(
-            f"{name} → {eff.get(key) or '（清空＝跟着 runtime 默认）'}", 0,
-            "写进了 vm/machine.toml。**下次起机才生效** —— 现在跑着那台还是旧值；"
-            "要立刻生效按「重启现在生效」。")
+            T.machine_write_done(name, eff.get(key) or T.MACHINE_DEFAULT_LABEL), 0,
+            T.MACHINE_WRITE_LOG)
         self._refresh_machine()
 
     def _grow_clicked(self) -> None:
@@ -1673,7 +1636,7 @@ class ConsoleWindow(QMainWindow):
         这一页照原样端出来，不在界面里重讲一遍（两处说法迟早分家）。"""
         digits = "".join(c for c in self.f_disk.text() if c.isdigit())
         if not digits:
-            self._machine_note("扩容没发", 1, "要一个 MiB 的整数（比现在大）")
+            self._machine_note(T.STATUS_GROW_NOT_SENT_STATE, 1, T.STATUS_GROW_MIB_INVALID_STATE)
             return
         img = os.path.basename(harness.state_image(self.pack)[0])
         rc, note = harness.grow_state(self.pack, int(digits))
@@ -1698,16 +1661,16 @@ class ConsoleWindow(QMainWindow):
         v = QVBoxLayout(box)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        self.lbl_identity = QLabel("（还没采到身份/热点，等第一轮探针）")
+        self.lbl_identity = QLabel(T.MACHINE_IDENTITY_MISSING_LABEL)
         self.lbl_identity.setObjectName("identityNote")
         self.lbl_identity.setWordWrap(True)
         v.addWidget(self.lbl_identity)
-        self.lbl_adapt = QLabel("（还没做应用体检，等第一轮探针）")
+        self.lbl_adapt = QLabel(T.MACHINE_ADAPT_PENDING_LABEL)
         self.lbl_adapt.setObjectName("identityNote")
         self.lbl_adapt.setWordWrap(True)
         v.addWidget(self.lbl_adapt)
         self.applog_pane = self._log_pane(
-            "（第二片：在 guest 里 `ls /userdata/applog/` 动态发现文件名）")
+            T.EMPTY_APPLOG_PLACEHOLDER)
         v.addWidget(self.applog_pane, 1)
         return box
 
@@ -1722,7 +1685,7 @@ class ConsoleWindow(QMainWindow):
     def _toggle_drawer(self, on: bool) -> None:
         self._drawer_open = bool(on)
         self.drawer.setVisible(self._drawer_open)
-        self.act_drawer.setText("抽屉 ▾" if self._drawer_open else "抽屉 ▸")
+        self.act_drawer.setText(T.TB_DRAWER_BTN if self._drawer_open else T.TB_DRAWER_CLOSED_LABEL)
 
     # ------------------------------------------------------------------ #
     # 探针 / 判定（后台线程采，UI 线程判 + 画）
@@ -1780,9 +1743,9 @@ class ConsoleWindow(QMainWindow):
     def _refresh_identity(self, pr) -> None:
         """把这一轮的身份/热点与应用体检摆进抽屉首两行（#75 / Q70）。**没采到就说没采到**，不编。"""
         note = identity_note(pr.values if pr else {})
-        self.lbl_identity.setText(note or "（这一轮没采到身份/热点 —— 通道没通）")
+        self.lbl_identity.setText(note or T.MACHINE_IDENTITY_CHANNEL_LABEL)
         adapt = app_adapt_note(pr.values if pr else {})
-        self.lbl_adapt.setText(adapt or "（这一轮没采到探针值 —— 通道没通，体检不判）")
+        self.lbl_adapt.setText(adapt or T.MACHINE_ADAPT_CHANNEL_LABEL)
 
     def _apply_decision(self, dec: R.Decision) -> None:
         # F7：**接管视图的唯一资格是"没有帧可画"**。有帧就画帧，警告一律不擦画面。
@@ -1802,14 +1765,14 @@ class ConsoleWindow(QMainWindow):
         st_fast = harness.fast_status(self.pack)
         self.act_fast.setEnabled(bool(st_fast.get("ready")) and self._can_start(dec))
         self.act_fast.setToolTip(
-            "从快照恢复上次首页状态（约 6 秒；快照不包含音频）" if st_fast.get("ready")
-            else "当前机型尚未创建快照；请先使用「保存快照」")
+            T.TIP_FAST_TIP if st_fast.get("ready")
+            else T.TIP_FAST_MISSING_TIP)
         _, state_size = harness.state_image(self.pack or "")
         self.act_fast_save.setEnabled(not running and not self._busy and state_size > 0
                                       and bool(self.pack))
         self.act_fast_save.setToolTip(
-            "虚拟机正在运行；请先关机再保存快照" if running
-            else "关机后保存当前状态为快速启动快照（约 1.5 分钟；不包含音频）")
+            T.TIP_FAST_SAVE_RUNNING_TIP if running
+            else T.TIP_FAST_SAVE_TIP)
         self.act_stop.setEnabled(running and not self._busy)
         self.act_restart.setEnabled(running and not self._busy)
         self.btn_cut.setEnabled(running and not self._busy)
@@ -1844,22 +1807,21 @@ class ConsoleWindow(QMainWindow):
         for f in dec.flags:
             if f.code == R.FLAG_TOUCH:
                 reason = self._touch_reason(f.vars.get("reason"), f.vars.get("tp"))
-                texts.append(f"触摸：{reason}")
+                texts.append(T.status_touch_note(reason))
                 keys.append(f"touch:{reason}")
             elif f.code == R.FLAG_DISK_FULL:
                 note, branch = disk_full_note(f.vars.get("state_pct"),
                                               f.vars.get("core_count"))
                 texts.append(note)
-                keys.append("disk-full:" + branch)
+                keys.append(KEY_DISK_FULL + branch)
             elif f.code == R.FLAG_APP_MISSING:
                 ids = f.vars.get("apps_ids") or []
-                texts.append(f"应用没装上：{f.vars.get('apps_bad')}/{f.vars.get('apps_total')} 条"
-                             "注册项在盘上没有文件 —— 列表丢图标、点开会黑屏")
+                texts.append(T.status_apps_note(f.vars.get('apps_bad'), f.vars.get('apps_total')))
                 # 键里放**是哪几条**、不放条数（Q49 那条：会动的数字进键 = 每轮重播一句）。
                 # ids 由探针截到 12 条，超出的算不进键也无妨：条数那一格是活的。
                 keys.append("app-missing:" + ",".join(sorted(ids)))
             elif f.code == R.FLAG_STATE_RO:
-                texts.append("状态盘不可用：改动不会保留（串口里有 ### state: unavailable）")
+                texts.append(T.STATUS_STATE_UNAVAILABLE_LOG)
                 keys.append(f.code)
             elif f.code == R.FLAG_NO_FRAME:
                 # **两件事不许混成一句**。旧文案一律说"QMP 通了但没有画面"，可判据 `frames_ok`
@@ -1867,16 +1829,14 @@ class ConsoleWindow(QMainWindow):
                 # 控制台在后台重连了 22 次（`vm/_qwen_ui_am.out` 07:17 起每 7 s 一条），
                 # 界面还在说"QMP 通了"。而 `_on_state` 本来收得到真状态，只是以前把它丢了。
                 if self._sess_state == "connected":
-                    texts.append("拿不到帧：QMP 通了但没有画面")
+                    texts.append(T.STATUS_FRAME_NO_QMP_LOG)
                 elif not self._sess_state:
-                    texts.append("拿不到帧：还没收到过连接状态（这一轮不下结论）")
+                    texts.append(T.STATUS_FRAME_NO_LINK_LOG)
                 else:
-                    retry = ("后台在自动重连，连上会自己出画面"
+                    retry = (T.STATUS_RECONNECTING_STATE
                              if self.cfg.get("connection.reconnect.enabled", True)
-                             else "这一轮不会自己重连 —— 配置里 `connection.reconnect.enabled` "
-                                  "是 false（profile / config.toml / 命令行都能设，"
-                                  "控制台里没有改它的按钮）")
-                    texts.append(f"拿不到帧：QMP 还没连上（{retry}）")
+                             else T.STATUS_RECONNECT_DISABLED_LOG)
+                    texts.append(T.status_frame_note(retry))
                 coarse = ("connected" if self._sess_state == "connected"
                           else "unknown" if not self._sess_state else "down")
                 # 键里只放**粗档**，不放 `_sess_state` 原值：实测没 VM 时后端在
@@ -1890,20 +1850,18 @@ class ConsoleWindow(QMainWindow):
                 # 抽屉还挂着"会自己重连"那句旧话。
                 keys.append(f"no-frame:{coarse}")
             elif f.code == R.FLAG_UI_STARTING:
-                texts.append("笔的界面还在起：触摸桥已就位，还没有合成器/ UI 打开触摸节点"
-                             "（实测约 3 分钟接上，不算故障）")
+                texts.append(T.STATUS_TOUCH_STARTING_DETAIL_LOG)
                 keys.append(f.code)
             elif f.code == R.FLAG_BRIDGE_RESTARTED:
-                texts.append("触摸桥换过 pid（信息位，#25 的判据在 x6pro 上会假报，见 34-F2）")
+                texts.append(T.STATUS_TOUCH_PID_CHANGED_LOG)
                 keys.append(f.code)
         # 现象 A：通道在、却一个键都没回来 —— 既不出平安也不出故障，说出来就够
         probe = self._probe
         if probe is not None and probe.ok != "no-shell" and not probe.values:
-            texts.append("探针没采到值（通道在、一个键都没回来）—— 这一轮不判触摸/状态盘")
+            texts.append(T.STATUS_PROBE_EMPTY_LOG)
             keys.append("probe-empty")
         if harness.packs_state() == "failed":
-            texts.append(f"读固件包清单失败：{harness.packs_error()}"
-                         "（空态里的「重新扫描」再试一次）")
+            texts.append(T.status_pack_list_failed_note(harness.packs_error()))
             keys.append("packs-failed")
         # 放在去重早退**之前**。⚠ 今天这两种放法**行为一致**（千问拿错位版实测过）：键里含
         # `disk-full:<branch>`，所以"可见性要变"必然伴随"键要变"，早退那条路永远走不到不一致。
@@ -1916,7 +1874,7 @@ class ConsoleWindow(QMainWindow):
             return
         self._last_flags_key = key
         if texts:
-            self._log_append("[警告] " + " | ".join(texts))
+            self._log_append(T.STATUS_WARNING_PREFIX_LOG + " | ".join(texts))
 
     # ------------------------------------------------------------------ #
     # 文案（照 `31-console-copy.md` §3 / §5 抄）
@@ -1925,53 +1883,41 @@ class ConsoleWindow(QMainWindow):
         v = dec.vars
         if dec.view == R.VIEW_NO_PACK:
             if not self._packs:
-                return ("还没有可用的固件",
-                        "`packs/` 里一个固件包都没有。镜像不在代码包里（版权归网易有道）。\n"
-                        "跑 `dpctl packs` 会列出要放哪几个文件；或按 `docs/固件包开发教程.md` §2 "
-                        "复制一个同族包改路径。",
-                        [("打开 packs 目录", self._open_packs),
-                         ("重新扫描", self._rescan)])
-            missing = "、".join(v.get("missing") or ["（未列出的文件）"])
-            return ("还没有可用的固件",
-                    f"`packs/{v.get('pack', '?')}/images/` 里缺 {missing}。"
-                    "镜像不在代码包里（版权归网易有道）。",
-                    [("打开 packs 目录", self._open_packs),
-                     ("重新扫描", self._rescan)])
+                return (T.EMPTY_NO_IMAGE_TITLE,
+                        T.EMPTY_NO_PACKS_BODY,
+                        [(T.EMPTY_OPEN_PACKS_BTN, self._open_packs),
+                         (T.EMPTY_RESCAN_BTN, self._rescan)])
+            missing = "、".join(v.get("missing") or [T.EMPTY_MISSING_LABEL])
+            return (T.EMPTY_NO_IMAGE_TITLE,
+                    T.empty_pack_missing_body(v.get('pack', '?'), missing),
+                    [(T.EMPTY_OPEN_PACKS_BTN, self._open_packs),
+                     (T.EMPTY_RESCAN_BTN, self._rescan)])
         if dec.view == R.VIEW_VM_DOWN:
             tail = _wrap_hard(harness.serial_tail(40).strip()[-600:])
             # "现在管的是哪台"必须写进正文：标题只说"没在跑"，而下面那格串口尾是**上一次开机**
             # 的日志（可能是别的包）—— 刚换完设备时，不写明目标就会让人以为画面/日志都是新机器的。
             pw, ph = harness.panel(self.pack)
-            target = (f"目标设备：{self.pack}"
-                      + (f"（面板 {pw}×{ph}）" if pw and ph else "")
-                      + "；按「启动」开机。\n\n") if self.pack else ""
-            return ("虚拟机未运行",
-                    target
-                    + "以下为宿主 `vm\\serial.log` 中最后一次开机的串口输出；查看不需要虚拟机运行。\n\n"
-                    + (tail if tail else "（vm\\serial.log 暂无内容）"),
-                    [("启动", self._start_clicked), ("查看上次串口输出", self._focus_serial)])
+            target = T.empty_target_line(self.pack, pw, ph) if self.pack else ""
+            return (T.EMPTY_VM_STOPPED_TITLE,
+                    target + T.empty_serial_body(tail),
+                    [(T.TB_START_BTN, self._start_clicked), (T.EMPTY_SHOW_SERIAL_BTN, self._focus_serial)])
         if dec.view == R.VIEW_BOOTING:
             up = P.uptime_s(self._probe.values) if self._probe else None
-            waited = (f"已等 {int(up // 60)} 分 {int(up % 60)} 秒" if up
-                      else f"已等 {int(time.time() - self._started_at)} 秒")
+            waited = (T.empty_waited_text(int(up), True) if up
+                      else T.empty_waited_text(
+                          int(time.time() - self._started_at), False))
             if dec.has(R.FLAG_UI_STARTING):
                 # 有 shell，但笔的界面还没接上触摸 —— 实测起机 ~38 s 空、~185 s 接上
-                return (f"笔的界面还在起 · 已等 {waited}",
-                        "触摸桥已经在跑（`readers` 里有 `perl`），但还没有合成器或笔的 UI 打开"
-                        "触摸节点。\n实测（x6pro）约 3 分钟接上 —— 这段时间**不算故障**，灯不报错。",
+                return (T.empty_boot_waited_text(waited),
+                        T.EMPTY_TOUCH_BODY,
                         [])
-            return (f"首启进行中 · {waited}（实测 6~7 分钟）",
-                    "正在解预设包到 /userdisk，纯软件模拟下就是这么慢。\n"
-                    "这段时间界面一直是「正在初始化配置」，还会自己重启一次 —— 都是正常的。\n"
-                    "判据：homeModeIconShow ✓ / systemEnvCustomPresetAppInstalled ✗\n"
-                    "（§5 第 2 条：**不做进度条**；pid 变化期间不显示「崩溃/掉线」。）",
+            return (T.empty_first_boot_waited_text(waited),
+                    T.EMPTY_FIRST_BOOT_BODY,
                     [])
         if dec.view == R.VIEW_QMP_BUSY:
-            return ("另一个实例正在显示画面",
-                    "QEMU 的 QMP 只服务一个客户端，而这个控制台要靠它抓帧和注入手势。\n"
-                    f"当前持有者：{v.get('owner', '未知')}。\n"
-                    "接管 = 关掉那个实例（QEMU 不受影响）；只看不动 = 保持只读，不注入任何输入。",
-                    [("接管", self._take_over), ("只看不动", self._readonly_note)])
+            return (T.EMPTY_TAKEOVER_TITLE,
+                    T.empty_owner_body(v.get('owner', T.STATUS_UNKNOWN_LABEL)),
+                    [(T.EMPTY_TAKEOVER_BTN, self._take_over), (T.EMPTY_READONLY_BTN, self._readonly_note)])
         # #3/#4/#5 都只是**警告**（F7）：它们不该接管视图 —— 盘 95% 不等于没得看，
         # 触摸坏了更不等于没得看。正文与出口在抽屉里（`_note_flags`），这里不出空态。
         return ("", "", [])
@@ -1982,9 +1928,9 @@ class ConsoleWindow(QMainWindow):
         坐标恒 `(0,0)` 只是**排查提示**，不进判据 —— #42 实测"读者会自己关掉已销毁的节点、
         桥回来后同名 pid 重开新节点"，所以"读者还握着旧节点"是推不出来的。
         """
-        return {R.RING_NO_BRIDGE: "触摸桥未运行",
-                R.RING_NO_UINPUT: "触摸桥没造出 /dev/uinput 节点",
-                R.RING_NO_READER: f"没人打开 {tp or '触摸节点'}"}.get(reason, "未知原因")
+        return {R.RING_NO_BRIDGE: T.STATUS_TOUCH_NO_BRIDGE_STATE,
+                R.RING_NO_UINPUT: T.STATUS_TOUCH_NO_UINPUT_STATE,
+                R.RING_NO_READER: T.status_touch_reason(tp or T.STATUS_TOUCH_NODE_LABEL)}.get(reason, T.STATUS_TOUCH_UNKNOWN_REASON_LABEL)
 
     # ------------------------------------------------------------------ #
     # 状态栏串（`31-console-copy.md` §2 + `32-…` §5 的倍数 token）
@@ -2000,7 +1946,7 @@ class ConsoleWindow(QMainWindow):
         holder = P.holder_pid(vals)
         pstate = harness.packs_state()          # #52：fresh / scanning / failed
 
-        parts = [self.pack or ("无包" if pstate == "fresh" else "固件包 —"),
+        parts = [self.pack or (T.STATUS_NO_PACK_STATE if pstate == "fresh" else T.STATUS_PACK_UNKNOWN_STATE),
                  (entry or {}).get("runtime") or "-"]
         # 三态（Q56 / `31-console-copy.md` §10）：**从没收到过帧，就无所谓"上次"**。
         # 旧写法只问"机器在不在跑"，于是"空控制台、VM 从没起过、一帧没收过"会印
@@ -2009,11 +1955,11 @@ class ConsoleWindow(QMainWindow):
         # （`canvas.py:53-56`），而裁剪线是**上一次会话**写进 config 的、可能是**别的包**的尺寸。
         # 所以这里直接读包声明 `harness.panel(self.pack)` —— 这一格的本意就是"这个包说自己是多大"。
         if self.canvas.has_frame:
-            stale = "" if harness.vm_running() else "（上次）"
-            parts.append(f"帧 {cw}×{ch}{stale} · {self._zoom_token()}")
+            stale = "" if harness.vm_running() else T.STATUS_STALE_LABEL
+            parts.append(T.status_pack_line(cw, ch, stale, self._zoom_token()))
         else:
             pw, ph = harness.panel(self.pack) if self.pack else (0, 0)
-            parts.append(f"面板 {pw}×{ph}" if pw and ph else "帧 —")
+            parts.append(T.status_panel_line(pw, ph) if pw and ph else T.STATUS_FRAME_UNKNOWN_LOG)
         # `39` §2 #5/#6：**未达阈值就不占位**。常驻的 `状态盘 88%` 与 `corefile 5`
         # 让人以为在报警、也分不出哪个要紧（s7pro 29% 与 a7pro 88% 同串同权重）。
         # ⚠ 但"没读到"与"读到了、没事"**不能共用"不占位"**（#30）：旧写法在 `alive` 却
@@ -2021,58 +1967,58 @@ class ConsoleWindow(QMainWindow):
         # 整轮没结果 `—` ／ 这一轮没这个字段 `未知` ／ 有结果但未达阈值 不占位。
         # 用词跟「文件」页那条"剩余空间 未知"保持一致（`42` §2.2）。
         if not alive:
-            parts.append("状态盘 —")
-            parts.append("corefile 目录 —")
-            parts.append("应用 —")
+            parts.append(T.STATUS_DISK_UNKNOWN_LOG)
+            parts.append(T.STATUS_COREFILE_UNKNOWN_LOG)
+            parts.append(T.STATUS_APPS_UNKNOWN_LOG)
         else:
             if pct is None:
-                parts.append("状态盘 未知")
+                parts.append(T.STATUS_DISK_SAMPLE_MISSING_LOG)
             elif pct >= R.DEGRADE_STATE_PCT:
-                parts.append(f"状态盘 {pct}%")
+                parts.append(T.status_disk_line(pct))
             # 这一格也要过阈值才占位（上面那条注释对两格都成立）。旧写法是 `if core:` ——
             # 于是"没事"的机器也常驻一个 `corefile 目录 5 项`，而抽屉里根本不报警：**两个面
             # 对"什么时候该提这件事"两套说法**（Q49 的同一族）。措辞见 `31` §9：这里数的是
             # **目录条目**，不是 core 转储（a6pro 实测 750 项、真 core 0 个）。
             if core is None:
-                parts.append("corefile 目录 未知")
+                parts.append(T.STATUS_COREFILE_SAMPLE_MISSING_LOG)
             elif core > R.DEGRADE_CORE:
-                parts.append(f"corefile 目录 {core} 项")
+                parts.append(T.status_corefile_line(core))
             # Q70 那一格：与上面两格同一套三档（整轮没结果 `—` ／ 这一轮没这个字段 `未知` ／
             # 有结果但未达阈值 **不占位**）。`apps=-`（这台没有应用注册表）走的是"采到了、
             # 但没有可体检的对象"，与"没采到"不是一件事，所以**不占位**，解释留在抽屉那行。
             adapt = P.app_adapt(vals)
             if "apps" not in vals:
-                parts.append("应用 未知")
+                parts.append(T.STATUS_APPS_SAMPLE_MISSING_LOG)
             elif adapt and adapt[1]:
-                parts.append(f"应用 {adapt[1]} 个没装上")
+                parts.append(T.status_apps_line(adapt[1]))
         if alive:
             if holder:
-                parts.append(f"触摸 {holder[1]}({holder[0]})")
+                parts.append(T.status_touch_state(holder[1], holder[0]))
             elif dec.has(R.FLAG_UI_STARTING):
-                parts.append("触摸 起…")        # 起机 38~185 s 实测：还没接上，不算故障
+                parts.append(T.STATUS_TOUCH_STARTING_LOG)        # 起机 38~185 s 实测：还没接上，不算故障
             elif "holder" not in vals:
                 # `holder_pid()` 对"字段没回来"和"字段是空的"回同一个 None（`probe.py:205-214`），
                 # 而"这一轮没人打开触摸节点"是**结论**、"不知道"不是 —— 不许替前者说话。
-                parts.append("触摸 未知")
+                parts.append(T.STATUS_TOUCH_UNKNOWN_LOG)
             else:
-                parts.append("触摸 无人")
+                parts.append(T.STATUS_TOUCH_NO_READER_LOG)
         else:
-            parts.append("触摸 —")
-        parts.append("运行 " + self._uptime_token(vals, alive))
+            parts.append(T.STATUS_TOUCH_NO_CHANNEL_LOG)
+        parts.append(T.STATUS_UPTIME_PREFIX_LOG + self._uptime_token(vals, alive))
         if ok == "serial":
-            parts.append("探针 串口")            # 串口输出里混着历史控制台日志，字段可能是旧的
+            parts.append(T.STATUS_PROBE_SERIAL_LOG)            # 串口输出里混着历史控制台日志，字段可能是旧的
         elif ok == "no-shell":
-            parts.append("探针 无输出")
+            parts.append(T.STATUS_PROBE_NO_OUTPUT_LOG)
         if self._paused:
             # 画面停了必须说出来 —— 否则一行读数会替一个不再更新的画面背书
-            parts.append("画面 暂停")
+            parts.append(T.STATUS_FRAME_PAUSED_LOG)
         elif (self._sess_state and self._sess_state != "connected"
               and not self.canvas.has_frame and harness.vm_running()):
             # 同一条规则的另一半：机器在跑、一帧没收过，而原因住在控制台自己手里
             # （QMP 没连上）。抽屉平时是关着的，状态栏是**唯一**说得出这件事的地方。
             # ⚠ 三个条件缺一不可：`_sess_state == ""` 是"还没收到状态"不是"没连上"（#30）；
             #    已经有帧就不该再说没连上（那是上一轮的旧状态）；VM 没在跑时空态已经讲过了。
-            parts.append("画面 未连上")
+            parts.append(T.STATUS_FRAME_OFFLINE_LOG)
         text = " · ".join(parts)
 
         # #31：`z<1` 只是几何事实（宿主屏放不下），原因进提示行，不画虚线
@@ -2080,17 +2026,15 @@ class ConsoleWindow(QMainWindow):
         z = t.sx if t is not None else float(self.cfg.get("display.initial_zoom", 1.0))
         tip = ""
         if pstate == "scanning":
-            tip = "正在读固件包清单。"          # #52：不许承诺"几十秒"（第一趟不算 MD5）
+            tip = T.STATUS_PACK_READING_STATE          # #52：不许承诺"几十秒"（第一趟不算 MD5）
         elif pstate == "failed":
-            tip = f"读固件包清单失败：{harness.packs_error()}"
+            tip = T.status_pack_list_failed_state(harness.packs_error())
         if not tip and z < 1.0:
-            tip = "按宿主屏缩放（1× 放不下）"
+            tip = T.STATUS_ZOOM_HOST_STATE
         if not tip and alive and P.uptime_s(vals) is None:
             # 那一格写成"未知"就完事了，但**为什么未知**得有个出口（§7 禁第 2 条）。
             # 命令进提示行是允许的（§7 禁第 3 条只禁正文）。
-            tip = ("「运行」那一格取的是**客机的 uptime**，这一轮探针没采到它 —— "
-                   "不是 0，也别当成刚开机。想自己确认：「命令」页跑 "
-                   "cut -d' ' -f1 /proc/uptime")
+            tip = (T.STATUS_UPTIME_MISSING_LOG)
         self.lbl_status.setToolTip(tip)
 
         # 形状（#16）：反色实心 = 故障，尾注 = 降级；启动/首启期间"采不到"是预期，不标
@@ -2098,12 +2042,12 @@ class ConsoleWindow(QMainWindow):
             return text
         if dec.view == R.VIEW_QMP_BUSY or dec.has(R.FLAG_STATE_RO) \
                 or dec.has(R.FLAG_NO_FRAME) or ok == "no-shell":
-            return "▍ " + text + "　(故障)"
+            return "▍ " + text + T.STATUS_FAULT_SUFFIX_LOG
         if dec.has(R.FLAG_DISK_FULL) or dec.has(R.FLAG_APP_MISSING) or ok == "serial" \
                 or (alive and holder is None and not dec.has(R.FLAG_UI_STARTING)) \
                 or pstate == "failed" \
                 or (pstate == "scanning" and harness.packs_scan_age() > 10):
-            return text + "　(降级)"
+            return text + T.STATUS_DEGRADED_SUFFIX_LOG
         return text
 
     def _zoom_token(self) -> str:
@@ -2125,7 +2069,7 @@ class ConsoleWindow(QMainWindow):
         if not alive:
             return "—"
         up = P.uptime_s(vals)
-        return f"{int(up // 60)} 分" if up is not None else "未知"
+        return T.status_uptime_minutes(int(up // 60)) if up is not None else T.STATUS_UNKNOWN_LABEL
 
     def _pack_entry(self):
         return next((p for p in self._packs if p.get("name") == self.pack), None)
@@ -2135,7 +2079,7 @@ class ConsoleWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     def _start_clicked(self) -> None:
         if not self._packs:
-            self._note("没有可用的固件包；请按空态提示放置镜像文件")
+            self._note(T.STATUS_NO_PACKS_LOG)
             return
         pack = self.pack
         if not pack:
@@ -2143,11 +2087,11 @@ class ConsoleWindow(QMainWindow):
             if len(ready) != 1:
                 # 旧文案让人回命令行 `--pack` —— 在这个界面里那等于"这条路没有"。
                 # 现在直接把「设备」菜单展开，挑一台就是下一步（人点名：控制台没有切换设备选项）。
-                self._note(f"有 {len(ready)} 台可用；请先在「设备」中选择（菜单已展开）")
+                self._note(T.status_pack_count(len(ready)))
                 self.btn_pack.showMenu()
                 return
             self._apply_pack(ready[0], announce=False)
-            self._note(f"仅 {ready[0]} 可用，已直接启动")
+            self._note(T.status_single_pack(ready[0]))
             pack = ready[0]
         self._busy = True
         self.act_start.setEnabled(False)
@@ -2157,49 +2101,48 @@ class ConsoleWindow(QMainWindow):
 
     def _start_worker(self, pack: str, scan: bool) -> None:
         rc, out = harness.start_vm(pack, scan=scan)
-        self.bridge.dpctl.emit("启动", rc, out)
+        self.bridge.dpctl.emit(T.STATUS_ACTION_START_LOG, rc, out)
 
     def _fast_start_clicked(self) -> None:
         pack = self.pack
         if not pack:
-            self._note("请先在「设备」中选择目标机型")
+            self._note(T.STATUS_SELECT_PACK_LOG)
             return
         if not harness.fast_status(pack).get("ready"):
-            self._note("当前机型尚未创建快照；请先使用「保存快照」")
+            self._note(T.TIP_FAST_MISSING_TIP)
             return
         self._busy = True
         self.act_start.setEnabled(False)
         self.act_fast.setEnabled(False)
         self._started_at = time.time()
         if self.chk_scan.isChecked():
-            self._note("快速启动固定不预加载扫描翻译；「启动时启用扫描翻译」只影响下次冷启动")
+            self._note(T.STATUS_FAST_SCAN_LOG)
         threading.Thread(target=self._fast_start_worker, args=(pack,), daemon=True).start()
 
     def _fast_start_worker(self, pack: str) -> None:
         rc, out = harness.start_vm_fast(pack)
-        self.bridge.dpctl.emit("快速启动", rc, out)
+        self.bridge.dpctl.emit(T.STATUS_ACTION_FAST_START_LOG, rc, out)
 
     def _fast_save_clicked(self) -> None:
         if harness.vm_running():
-            self._note("虚拟机正在运行；请先关机再保存快照")
+            self._note(T.TIP_FAST_SAVE_RUNNING_TIP)
             return
         pack = self.pack
         if not pack:
-            self._note("请先在「设备」中选择目标机型")
+            self._note(T.STATUS_SELECT_PACK_LOG)
             return
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Question)
-        box.setWindowTitle("保存快速启动快照")
-        box.setText("将当前状态保存为快速启动快照？")
+        box.setWindowTitle(T.DLG_SAVE_TITLE)
+        box.setText(T.DLG_SAVE_PROMPT_LABEL)
         box.setInformativeText(
-            "流程：关机 → 以无音频模式启动至首页 → 保存虚拟机状态，预计约 1.5 分钟。\n"
-            "已有快照将被覆盖。普通「启动」仍为带音频的冷启动。")
-        ok = box.addButton("保存快照", QMessageBox.AcceptRole)
-        cancel = box.addButton("取消", QMessageBox.RejectRole)
+            T.DLG_SAVE_BODY)
+        ok = box.addButton(T.DLG_SAVE_CONFIRM_BTN, QMessageBox.AcceptRole)
+        cancel = box.addButton(T.DLG_CANCEL_BTN, QMessageBox.RejectRole)
         box.setDefaultButton(cancel)
         box.exec()
         if box.clickedButton() is not ok:
-            self._note("操作已取消；现有快照未变更")
+            self._note(T.STATUS_SAVE_CANCELLED_STATE)
             return
         self._busy = True
         self.act_fast_save.setEnabled(False)
@@ -2207,11 +2150,11 @@ class ConsoleWindow(QMainWindow):
 
     def _fast_save_worker(self, pack: str) -> None:
         rc, out = harness.save_fast(pack)
-        self.bridge.dpctl.emit("保存快照", rc, out)
+        self.bridge.dpctl.emit(T.STATUS_ACTION_SAVE_SNAPSHOT_LOG, rc, out)
 
     def _stop_clicked(self) -> None:
         self._busy = True
-        threading.Thread(target=lambda: self.bridge.dpctl.emit("关机", *harness.stop_vm()),
+        threading.Thread(target=lambda: self.bridge.dpctl.emit(T.STATUS_ACTION_STOP_LOG, *harness.stop_vm()),
                          daemon=True).start()
 
     def _restart_clicked(self) -> None:
@@ -2230,7 +2173,7 @@ class ConsoleWindow(QMainWindow):
         """立即断电（`dpctl down --force`）：不请 guest 关机，直接收进程。"""
         self._busy = True
         threading.Thread(target=lambda: self.bridge.dpctl.emit(
-            "立即断电", *harness.stop_vm(force=True)), daemon=True).start()
+            T.STATUS_ACTION_CUT_POWER_LOG, *harness.stop_vm(force=True)), daemon=True).start()
 
     def _fresh_clicked(self) -> None:
         """「重建状态盘…」—— 二次确认（#15/#71），确认后才留档 + `up --fresh`。
@@ -2241,44 +2184,43 @@ class ConsoleWindow(QMainWindow):
         pack = self.pack or ""
         path, size = harness.state_image(pack)
         if size <= 0:
-            self._note("没有状态盘可重建（首次启动会自动新建一份）")
+            self._note(T.STATUS_NO_STATE_IMAGE_LOG)
             return
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle("重建状态盘")
-        box.setText(f"重建 {pack} 的状态盘？")
+        box.setWindowTitle(T.DLG_FRESH_TITLE)
+        box.setText(T.dlg_fresh_question(pack))
         box.setInformativeText(fresh_warning_text(pack, path, size))
-        ok = box.addButton("重建", QMessageBox.DestructiveRole)
-        cancel = box.addButton("取消", QMessageBox.RejectRole)
+        ok = box.addButton(T.DLG_FRESH_CONFIRM_BTN, QMessageBox.DestructiveRole)
+        cancel = box.addButton(T.DLG_CANCEL_BTN, QMessageBox.RejectRole)
         box.setDefaultButton(cancel)          # 回车 = 取消
         box.exec()
         if box.clickedButton() is not ok:
-            self._note("已取消重建状态盘")
+            self._note(T.STATUS_FRESH_CANCELLED_STATE)
             return
         self._busy = True
         self.act_start.setEnabled(False)
         self.btn_fresh.setEnabled(False)
-        self._note(f"开始重建 {pack} 的状态盘（先留档 .bak，再起机）…")
+        self._note(T.status_fresh_started(pack))
 
         def work():
             rc, out = harness.start_vm_fresh(pack)
-            self.bridge.dpctl.emit("重建状态盘", rc, out)
+            self.bridge.dpctl.emit(T.STATUS_ACTION_REBUILD_STATE_LOG, rc, out)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_dpctl(self, action: str, rc: int, out: str) -> None:
         self._busy = False
         self._log_append(f"$ {action}  (rc={rc})\n{out.strip()[-2000:]}")
-        self._note(f"{action}：rc={rc}。详情见「命令」。")
+        self._note(T.status_power_action_done(action, rc))
         pending, self._pending_pack = self._pending_pack, ""
-        if pending and action == "关机":
+        if pending and action == T.STATUS_ACTION_STOP_LOG:
             # 「关机并换到 X」的第二半。**只在真关成了**之后才改目标：关不成却把界面切成
             # 另一台，那一屏读数就成了假的（跑着的是 A，界面声称在管 B）。
             if rc == 0:
                 self._apply_pack(pending)
                 return
-            self._note(f"关机失败（rc={rc}）；目标仍为 {self.pack or '未定'}，"
-                       f"未切换至 {pending}。如需立即切换，请先使用「立即断电」。")
+            self._note(T.status_stop_failed(rc, self.pack or T.STATUS_PACK_UNDECIDED_STATE, pending))
         self._kick_probe()
 
     def _look_corefile(self) -> None:
@@ -2290,7 +2232,7 @@ class ConsoleWindow(QMainWindow):
         """
         cur = self.shell_in.text().strip()
         if cur:
-            self._log_append(f"· 上面那格原来写着「{cur}」（没执行，先留在这一行）")
+            self._log_append(T.file_look_kept(cur))
         self.shell_in.setText(COREFILE_LS_CMD)
         self.shell_in.setFocus()
 
@@ -2303,12 +2245,11 @@ class ConsoleWindow(QMainWindow):
         f = self._decision.flag(R.FLAG_APP_MISSING) if self._decision else None
         cmd = app_missing_ls_cmd(f.vars.get("apps_at") if f else [])
         if not cmd:
-            self._log_append("· 这一轮没带回这些应用的落点路径（`installPath` 是空的），"
-                             "没法列 —— 直接看「guest 应用」页那几行")
+            self._log_append(T.STATUS_APPS_PATH_MISSING_LOG)
             return
         cur = self.shell_in.text().strip()
         if cur:
-            self._log_append(f"· 上面那格原来写着「{cur}」（没执行，先留在这一行）")
+            self._log_append(T.file_look_kept(cur))
         self.shell_in.setText(cmd)
         self.shell_in.setFocus()
 
@@ -2317,7 +2258,7 @@ class ConsoleWindow(QMainWindow):
         if not cmd:
             return
         if self._shell_busy:
-            self._log_append("· 上一条命令还没回来")
+            self._log_append(T.CMD_BUSY_LOG)
             return
         self.shell_in.clear()
         self._shell_busy = True
@@ -2333,20 +2274,20 @@ class ConsoleWindow(QMainWindow):
         self._shell_busy = False
         self.shell_in.setEnabled(True)
         self.shell_in.setFocus()
-        self._log_append((out.rstrip() or "(无输出)") + f"\n[rc={rc}]")
+        self._log_append((out.rstrip() or T.CMD_NO_OUTPUT_LOG) + f"\n[rc={rc}]")
         self._kick_probe()                    # 命令会改机器状态 → 立刻重采一轮
 
     def _shot_clicked(self) -> None:
         dest = os.path.join(harness.VM, "screen.png")
         if self.session.screenshot(dest, "png"):
-            self._note(f"截图请求已提交 → {os.path.relpath(dest, harness.ROOT)}")
+            self._note(T.status_shot_requested(os.path.relpath(dest, harness.ROOT)))
         else:
-            self._note("未获取到画面：虚拟机未运行，或 QMP 已被其他实例占用")
+            self._note(T.STATUS_FRAME_UNAVAILABLE_STATE)
 
     def _tap_guest(self, gx: int, gy: int) -> None:
         """在 guest 坐标上点一下（按下 → 按住 TAP_HOLD_MS → 抬起）。走 QMP，与点画布同一条链。"""
         if self._readonly:
-            self._note("只读视图：不注入任何输入")
+            self._note(T.STATUS_READONLY_INPUT_STATE)
             return
         self.canvas.set_marker((gx, gy))
         self.session.pointer(gx, gy, 1, True)
@@ -2361,11 +2302,11 @@ class ConsoleWindow(QMainWindow):
         """
         cw, ch = self.canvas.content_size()
         if not cw or not ch:
-            self._note("当前无画面；请等待首帧后再试")
+            self._note(T.STATUS_NO_FRAME_STATE)
             return
         gx, gy = escape_tap_point(cw, ch, self.pack or "")
         self._tap_guest(gx, gy)
-        self._note(f"已点击左上角返回位置（面板坐标 {gx},{gy}）")
+        self._note(T.status_escape_clicked(gx, gy))
 
     def changeEvent(self, event) -> None:
         """最小化时停掉取帧，恢复时回到用户自己的暂停状态。
@@ -2414,8 +2355,8 @@ class ConsoleWindow(QMainWindow):
     def _scan_toggled(self, on: bool) -> None:
         """「启动时启用扫描翻译」：只记到下次冷启动，不打扰正在跑的这台。"""
         harness.set_scan_enabled(bool(on))
-        self._note("下次冷启动将预加载扫描翻译" if on
-                   else "下次冷启动跳过扫描翻译（快速启动始终跳过）")
+        self._note(T.STATUS_SCAN_PRELOAD_STATE if on
+                   else T.STATUS_SCAN_SKIP_STATE)
 
     def _focus_serial(self) -> None:
         if not self._drawer_open:
@@ -2426,32 +2367,32 @@ class ConsoleWindow(QMainWindow):
     def _open_packs(self) -> None:
         path = os.path.join(harness.ROOT, "packs")
         if not open_path(path):
-            self._note(f"打不开 {path}（系统没有文件管理器或用它打开失败）")
+            self._note(T.machine_open_packs_failed(path))
 
     def _rescan(self) -> None:
         harness.rescan()
-        self._note("已重新扫描 packs/")
+        self._note(T.STATUS_PACKS_RESCANNED_STATE)
         self._kick_probe()
 
     def _take_over(self) -> None:
         """接管 = 关掉那个占着 QMP 的实例（QEMU 不受影响）。"""
         owner = harness.qmp_owner(exclude_pid=os.getpid())
         if not owner:
-            self._note("没有别的实例占着 QMP")
+            self._note(T.STATUS_QMP_FREE_STATE)
             return
         label, _, pid = owner.partition(" pid ")
         fn = {"vmgui": harness.DPCTL.stop_vmgui,
               "console": harness.DPCTL.stop_console}.get(label)
         if fn is None or not pid.isdigit():
-            self._note(f"不认识这个持有者：{owner}")
+            self._note(T.status_takeover_unknown(owner))
             return
         fn()
-        self._note(f"已接管：收掉 {owner}（QEMU 不受影响）")
+        self._note(T.status_takeover_done(owner))
         self._kick_probe()
 
     def _readonly_note(self) -> None:
         self._readonly = True
-        self._note("只读视图：不注入任何输入（#16：降级只加尾注，不加形状）")
+        self._note(T.STATUS_READONLY_DEGRADED_STATE)
 
     def _note(self, text: str) -> None:
         self._log_append("· " + text)
@@ -2531,7 +2472,7 @@ class ConsoleWindow(QMainWindow):
         self._pointer_mode = "absolute"
 
     def _on_shot(self, dest: str, ok: bool, err: str) -> None:
-        self._note(f"截图{'已保存' if ok else '保存失败'}: {dest}" + (f"  ({err})" if err else ""))
+        self._note(T.status_shot_result(T.STATUS_SHOT_SAVED_STATE if ok else T.STATUS_SHOT_FAILED_STATE, dest) + (f"  ({err})" if err else ""))
 
     def _canvas_avail(self) -> tuple[int, int]:
         """画布控件的**最大**可用区：宿主屏可用区扣掉工具条 + 状态栏 + 抽屉 + 边距。
@@ -2611,7 +2552,7 @@ class ConsoleWindow(QMainWindow):
         if abs(w - sw) <= RESIZE_TOLERANCE_PX and abs(h - sh) <= RESIZE_TOLERANCE_PX:
             self._self_size = (w, h)        # 几像素的布局微调：吸收掉，别累积漂移
             return
-        log.debug("尺寸 %dx%d 与我们的 %dx%d 差得超过 %d px → 视为用户接管",
+        log.debug(LOG_FRAME_SIZE_MISMATCH,
                   w, h, sw, sh, RESIZE_TOLERANCE_PX)
         self._user_sized = True
 
@@ -2688,17 +2629,17 @@ class ConsoleWindow(QMainWindow):
             code = codes.get(name)
             a.setEnabled(bool(code))
             a.setToolTip(a.property("tip_ok") if code else
-                         "当前固件未配置该按键（packs/<名>/patches/vm-keys.env）")
+                         T.TIP_SYNC_KEY_TIP)
 
     def _send_key(self, name: str) -> None:
         """按一次"实体键"：码按包查，再往 fake-keys 的 FIFO 写（Q87/Q88/Q92）。"""
         code = harness.keys_for(self.pack).get(name)
-        label = {"home": "Home", "vol_down": "音量减", "vol_up": "音量加"}.get(name, name)
+        label = {"home": "Home", "vol_down": T.STATUS_KEY_DOWN_LABEL, "vol_up": T.STATUS_KEY_UP_LABEL}.get(name, name)
         if not code:
-            self._note(f"当前固件未配置 {label} 键")
+            self._note(T.status_key_unconfigured(label))
             return
         if not harness.vm_running():
-            self._note("虚拟机未运行；实体按键由客机处理")
+            self._note(T.STATUS_KEY_VM_STOPPED_STATE)
             return
         cmd = (f"if [ -p /tmp/fake-keys.fifo ]; then echo {code} > /tmp/fake-keys.fifo; "
                f"else echo NO_FIFO; fi")
