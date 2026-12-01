@@ -11,9 +11,14 @@
 **不碰** vmgui CLI 那侧的窗口手感（同决策 #29 的理由：那是别人的入口）。
 
 Qt 的 QSS **没有** flex/grid、`:has()`、`transition`、`box-shadow` —— 这里也一个都没用；
-排版仍由 Qt 布局器拼，本文件只管"长什么样"。
+排版仍由 Qt 布局器拼，本文件只管"长什么样"。间距只走 4 px 栅格，字号只走 12/13/15。
 """
 from __future__ import annotations
+
+# U3 D1：间距只走 4 px 栅格，字号只走 12/13/15，控件最小高度 28。
+SPACING = (4, 8, 12, 16, 24)
+FONT_SIZES = (12, 13, 15)
+MIN_CONTROL_HEIGHT = 28
 
 # --------------------------------------------------------------------------- #
 # 令牌：颜色 / 间距 / 圆角 / 字号。想调皮肤只改这一块。
@@ -24,23 +29,45 @@ TOKENS = {
     "bg_raised":  "#26292e",     # 悬停 / 次按钮
     "bg_sunken":  "#141619",     # 日志格（比窗口更沉，让文字浮出来）
     "bg_press":   "#2d3137",
+    "bg_press_secondary": "#22262b",
+    "bg_tooltip": "#2b2f35",
     "hairline":   "#34383e",     # 唯一的分隔手段
     "hairline_hi": "#4a5057",    # 悬停时才提亮的那条线
     "hairline_off": "#2f343a",   # 禁用件的线（比 hairline 更沉，但仍看得见）
     "text":       "#e8eaed",
     "text_muted": "#9aa0a6",
-    "text_faint": "#6d7278",     # 弱化（信息位、说明文字）
-    # 禁用件的字色**单独一枚**（`39` §2 第 1 条）：深色底上只降不透明度会让
-    # 「启动」几乎看不见 —— 对比度实测 4.9:1（对 @bg），够看清"它在这儿、只是不能按"。
-    "text_disabled": "#828890",
+    "text_faint": "#868c93",     # 弱化（信息位、说明文字）
+    "text_code":  "#c9ced4",     # 日志/命令格的等宽正文
+    # 禁用件的字色单独一枚：深色底上只降不透明度会让「启动」几乎看不见。
+    # 对 @bg_raised / @bg_panel 为 3.0–3.6:1，且比 @text_faint 低至少 1.0。
+    "text_disabled": "#6c727a",
     "accent":     "#5b8def",     # 单一强调：选中 / 焦点
+    "accent_hover": "#6f9bf2",
+    "accent_press": "#4f7fd8",
+    "primary_text": "#0d1117",
     "danger":     "#e5484d",     # 真故障（不进装饰）
+    "danger_text": "#ff7a7f",
+    "danger_border": "#e5484d",
+    "danger_bg_hover": "#3a2326",
+    "danger_bg_press": "#452a2d",
     "warn":       "#d7a13b",     # 降级
+    "success":    "#4ec07a",
+    "focus":      "#ffffff",
+    "border_control": "#6b727c",  # 输入框/复选框/滑杆槽
+    "selection_bg": "#2f5fbf",
+    "selection_text": "#ffffff",
+    "scrollbar":  "#3a3f46",
     "mono":       "'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace",
     "ui":         "'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif",
-    "fs":         "13px",
-    "fs_small":   "12px",
-    "fs_title":   "15px",
+    "fs":         f"{FONT_SIZES[1]}px",
+    "fs_small":   f"{FONT_SIZES[0]}px",
+    "fs_title":   f"{FONT_SIZES[2]}px",
+    "sp_4":       f"{SPACING[0]}px",
+    "sp_8":       f"{SPACING[1]}px",
+    "sp_12":      f"{SPACING[2]}px",
+    "sp_16":      f"{SPACING[3]}px",
+    "sp_24":      f"{SPACING[4]}px",
+    "control_min": f"{MIN_CONTROL_HEIGHT}px",
 }
 
 # --------------------------------------------------------------------------- #
@@ -53,103 +80,180 @@ QWidget { color: @text; font-family: @ui; font-size: @fs; }
 
 /* ---- 工具条：动词都在这里，收敛成一行 ---- */
 QToolBar { background: @bg; border: 0; border-bottom: 1px solid @hairline;
-           padding: 6px 8px; spacing: 4px; }
-QToolBar::separator { background: @hairline; width: 1px; margin: 5px 7px; }
+           padding: @sp_4 @sp_8; spacing: @sp_4; }
+QToolBar::separator { background: @hairline; width: 1px; margin: @sp_4 @sp_8; }
 QToolBar QToolButton { color: @text; background: transparent;
                        border: 1px solid transparent; border-radius: 6px;
-                       padding: 5px 11px; }
+                       padding: @sp_4 @sp_12; min-height: @control_min; }
 QToolBar QToolButton:hover { background: @bg_raised; border-color: @hairline; }
 QToolBar QToolButton:pressed { background: @bg_press; }
 QToolBar QToolButton:checked { color: @text; background: @bg_raised;
                                border-color: @hairline_hi; }
-QToolBar QToolButton:disabled { color: @text_disabled; }
+QToolBar QToolButton:disabled { color: @text_disabled; background: transparent;
+                                border-color: transparent; }
 QToolBar QToolButton:checked:disabled { color: @text_disabled;
                                         border-color: @hairline_off; }
 
 /* ---- 状态栏：一行读数，形状（前缀/尾注）比颜色重要 ---- */
 QStatusBar { background: @bg_panel; border-top: 1px solid @hairline; }
 QStatusBar::item { border: 0; }
-QStatusBar QLabel { color: @text_muted; font-size: @fs_small; padding-left: 8px; }
+QStatusBar QLabel { color: @text_muted; font-size: @fs_small; padding-left: @sp_8; }
 
 /* `39` §2 #3：工具条里那条"我们自己量的"取帧读数 —— 弱化到不抢动词 */
-QLabel#rate { color: @text_faint; font-size: @fs_small; padding-right: 10px; }
+QLabel#rate { color: @text_faint; font-size: @fs_small; padding-right: @sp_12; }
 
 /* ---- 右抽屉：标签页当"分段控件"用 ---- */
 QWidget#drawer { background: @bg_panel; border-left: 1px solid @hairline; }
 /* 抽屉顶上的「暂停画面」开关：选中用**中性灰**填充，不引颜色（#16 / `39` §5 #10） */
-QCheckBox { color: @text_muted; font-size: @fs_small; }
-QCheckBox::indicator { width: 12px; height: 12px; background: @bg_sunken;
-                       border: 1px solid @hairline; border-radius: 3px; }
+QCheckBox { color: @text_muted; font-size: @fs_small; min-height: @control_min; }
+QCheckBox::indicator { width: @sp_12; height: @sp_12; background: @bg_sunken;
+                       border: 1px solid @border_control; border-radius: 3px; }
 QCheckBox::indicator:checked { background: @text_muted; border-color: @text_muted; }
 QCheckBox::indicator:disabled { background: transparent; border-color: @hairline_off; }
 QTabWidget::pane { border: 0; border-top: 1px solid @hairline; background: @bg_panel; }
-QTabBar::tab { background: transparent; color: @text_muted; padding: 7px 12px;
-               border: 0; border-bottom: 2px solid transparent; }
+QTabBar::tab { background: transparent; color: @text_muted; padding: @sp_8 @sp_12;
+               border: 0; border-bottom: 2px solid transparent; min-height: @control_min; }
 QTabBar::tab:hover { color: @text; }
 QTabBar::tab:selected { color: @text; border-bottom-color: @accent; }
 
 /* ---- 日志格 / 命令行：等宽、沉底、无边框 ---- */
-QPlainTextEdit { background: @bg_sunken; color: #c9ced4; border: 0;
-                 font-family: @mono; font-size: @fs_small; padding: 6px;
-                 selection-background-color: @accent; }
-QLineEdit { background: @bg_sunken; color: @text; border: 1px solid @hairline;
-            border-radius: 6px; padding: 6px 9px; font-family: @mono;
-            font-size: @fs_small; margin: 6px; }
-QLineEdit:focus { border-color: @accent; }
+QPlainTextEdit { background: @bg_sunken; color: @text_code; border: 0;
+                 font-family: @mono; font-size: @fs_small; padding: @sp_8;
+                 selection-background-color: @selection_bg;
+                 selection-color: @selection_text; min-height: @control_min; }
+QLineEdit { background: @bg_sunken; color: @text; border: 1px solid @border_control;
+            border-radius: 6px; padding: @sp_8 @sp_12; font-family: @mono;
+            font-size: @fs_small; margin: @sp_8; min-height: @control_min; }
 QLineEdit:disabled { color: @text_disabled; border-color: @hairline_off; }
 
 /* ---- 列表 / 滑杆：深色底上的默认件也要跟着皮肤走 ---- */
 QListWidget { background: @bg_sunken; color: @text; border: 1px solid @hairline;
-              border-radius: 6px; }
-QListWidget::item { padding: 5px 8px; border-radius: 4px; }
+              border-radius: 6px; min-height: @control_min; }
+QListWidget::item { padding: @sp_4 @sp_8; border-radius: 4px; }
 QListWidget::item:hover { background: @bg_panel; }
 QListWidget::item:selected { background: @bg_raised; color: @text; }
+QSlider { min-height: @control_min; }
 QSlider::groove:horizontal { height: 4px; background: @bg_sunken;
-                             border: 1px solid @hairline; border-radius: 2px; }
+                             border: 1px solid @border_control; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: @accent; border-radius: 2px; }
 QSlider::add-page:horizontal { background: @bg_sunken; border-radius: 2px; }
-QSlider::handle:horizontal { width: 12px; margin: -5px 0; background: @text_muted;
-                             border: 1px solid @hairline; border-radius: 6px; }
+QSlider::handle:horizontal { width: @sp_12; margin: -@sp_4 0; background: @text_muted;
+                             border: 1px solid @border_control; border-radius: 6px; }
 QSlider::handle:horizontal:hover { background: @text; }
 QSlider:disabled { color: @text_disabled; }
 
-/* ---- 按钮：默认是"次按钮"（描边），主按钮由 objectName=primary 提权 ---- */
+/* ---- 按钮四档：secondary 默认，其余由 kind 属性提权 ---- */
 QPushButton { background: @bg_raised; color: @text; border: 1px solid @hairline;
-              border-radius: 6px; padding: 6px 14px; }
+              border-radius: 6px; padding: @sp_8 @sp_16; min-height: @control_min; }
 QPushButton:hover { background: @bg_press; border-color: @hairline_hi; }
-QPushButton:pressed { background: #22262b; }
-QPushButton:disabled { color: @text_disabled; border-color: @hairline_off;
-                       background: transparent; }
-/* 一组按钮里的**第一个**是主按钮（空态的出口）：唯一用强调色填充的地方 */
-QPushButton#primary { background: @accent; color: #0d1117; border-color: @accent;
-                      font-weight: 600; }
-QPushButton#primary:hover { background: #6f9bf2; border-color: #6f9bf2; }
-QPushButton#primary:pressed { background: #4f7fd8; border-color: #4f7fd8; }
-QPushButton#primary:disabled { background: transparent; color: @text_disabled;
-                               border-color: @hairline_off; }
+QPushButton:pressed { background: @bg_press_secondary; }
+QPushButton:disabled, QPushButton:disabled:hover { color: @text_disabled;
+              border-color: @hairline_off; background: transparent; }
+
+QPushButton[kind="text"] { background: transparent; border-color: transparent; }
+QPushButton[kind="text"]:hover { background: @bg_raised; border-color: @hairline; }
+QPushButton[kind="text"]:pressed { background: @bg_press; }
+QPushButton[kind="text"]:disabled,
+QPushButton[kind="text"]:disabled:hover { background: transparent;
+              border-color: transparent; color: @text_disabled; }
+
+QPushButton[kind="primary"], QPushButton#primary { background: @accent;
+              color: @primary_text; border-color: @accent; font-weight: 600; }
+QPushButton[kind="primary"]:hover, QPushButton#primary:hover {
+              background: @accent_hover; border-color: @accent_hover; }
+QPushButton[kind="primary"]:pressed, QPushButton#primary:pressed {
+              background: @accent_press; border-color: @accent_press; }
+QPushButton[kind="primary"]:disabled, QPushButton#primary:disabled,
+QPushButton[kind="primary"]:disabled:hover, QPushButton#primary:disabled:hover {
+              background: transparent; color: @text_disabled;
+              border-color: @hairline_off; }
+
+QPushButton[kind="danger"] { background: transparent; color: @danger_text;
+              border-color: @danger_border; }
+QPushButton[kind="danger"]:hover { background: @danger_bg_hover;
+              border-color: @danger_border; }
+QPushButton[kind="danger"]:pressed { background: @danger_bg_press;
+              border-color: @danger_border; }
+QPushButton[kind="danger"]:disabled,
+QPushButton[kind="danger"]:disabled:hover { background: transparent;
+              color: @text_disabled; border-color: @hairline_off; }
+
+QToolButton[kind="secondary"] { background: @bg_raised; color: @text;
+              border: 1px solid @hairline; border-radius: 6px;
+              padding: @sp_4 @sp_12; min-height: @control_min; }
+QToolButton[kind="text"] { background: transparent; border-color: transparent; }
+QToolButton[kind="text"]:hover { background: @bg_raised; border-color: @hairline; }
+QToolButton[kind="primary"] { background: @accent; color: @primary_text;
+              border: 1px solid @accent; border-radius: 6px;
+              padding: @sp_4 @sp_12; min-height: @control_min; }
+QToolButton[kind="primary"]:hover { background: @accent_hover;
+              border-color: @accent_hover; }
+QToolButton[kind="danger"] { background: transparent; color: @danger_text;
+              border: 1px solid @danger_border; border-radius: 6px;
+              padding: @sp_4 @sp_12; min-height: @control_min; }
+QToolButton[kind="danger"]:hover { background: @danger_bg_hover; }
+QToolButton[kind="primary"]:disabled, QToolButton[kind="danger"]:disabled,
+QToolButton[kind="secondary"]:disabled, QToolButton[kind="text"]:disabled {
+              background: transparent; color: @text_disabled;
+              border-color: @hairline_off; }
+
+/* 工具条里的 QToolButton 还叠着 `QToolBar QToolButton`；这里用同等前缀把档位提上来 */
+QToolBar QToolButton[kind="secondary"] { background: @bg_raised; color: @text;
+              border-color: @hairline; }
+QToolBar QToolButton[kind="secondary"]:hover { background: @bg_press;
+              border-color: @hairline_hi; }
+QToolBar QToolButton[kind="secondary"]:pressed { background: @bg_press_secondary; }
+QToolBar QToolButton[kind="text"] { background: transparent;
+              border-color: transparent; }
+QToolBar QToolButton[kind="text"]:hover { background: @bg_raised;
+              border-color: @hairline; }
+QToolBar QToolButton[kind="primary"] { background: @accent; color: @primary_text;
+              border-color: @accent; }
+QToolBar QToolButton[kind="primary"]:hover { background: @accent_hover;
+              border-color: @accent_hover; }
+QToolBar QToolButton[kind="primary"]:pressed { background: @accent_press;
+              border-color: @accent_press; }
+QToolBar QToolButton[kind="danger"] { background: transparent;
+              color: @danger_text; border-color: @danger_border; }
+QToolBar QToolButton[kind="danger"]:hover { background: @danger_bg_hover; }
+QToolBar QToolButton[kind="danger"]:pressed { background: @danger_bg_press; }
+QToolBar QToolButton[kind="primary"]:disabled,
+QToolBar QToolButton[kind="danger"]:disabled,
+QToolBar QToolButton[kind="secondary"]:disabled,
+QToolBar QToolButton[kind="text"]:disabled { background: transparent;
+              color: @text_disabled; border-color: @hairline_off; }
+QToolBar QToolButton:focus { border: 2px solid @focus; }
+
+/* ---- 焦点环：QSS 没有 outline，统一用 2px 实线 ---- */
+QPushButton:focus, QToolButton:focus, QLineEdit:focus, QPlainTextEdit:focus,
+QListWidget:focus, QCheckBox:focus, QSlider:focus, QTabBar:focus {
+              border: 2px solid @focus; }
 
 /* ---- 空态正文：标题重、正文轻（`31-console-copy.md` §3 的排版） ---- */
 QLabel#emptyTitle { font-size: @fs_title; font-weight: 600; color: @text; }
 QLabel#emptyBody { color: @text_muted; font-size: @fs_small; }
 /* 抽屉「guest 应用」页的首行（决策 #75）：身份/热点是**信息位**，弱化但不隐身 */
-QLabel#identityNote { color: @text_muted; font-size: @fs_small; padding: 8px 10px;
-                      border-bottom: 1px solid @hairline; }
+QLabel#identityNote { color: @text_muted; font-size: @fs_small;
+                      padding: @sp_8 @sp_12; border-bottom: 1px solid @hairline; }
 /* 「文件」页（`42` §2）：小节标题用弱化大写感，剩余空间那行单独提一档（它不是装饰） */
-QLabel#fileSection { color: @text_faint; font-size: @fs_small; padding-top: 6px; }
-QLabel#spaceNote { color: @text_muted; font-size: @fs_small; padding: 2px 0 6px 0;
-                   border-bottom: 1px solid @hairline; }
+QLabel#fileSection { color: @text_faint; font-size: @fs_small; padding-top: @sp_8; }
+QLabel#spaceNote { color: @text_muted; font-size: @fs_small;
+                   padding: 0 0 @sp_8 0; border-bottom: 1px solid @hairline; }
 
 /* ---- 滚动条 / 提示 / 菜单 ---- */
 QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
-QScrollBar::handle:vertical { background: #3a3f46; border-radius: 5px; min-height: 24px; }
+QScrollBar::handle:vertical { background: @scrollbar; border-radius: 5px;
+                              min-height: @sp_24; }
 QScrollBar::handle:vertical:hover { background: @hairline_hi; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QToolTip { background: #2b2f35; color: @text; border: 1px solid @hairline; padding: 4px 6px; }
-QMenu { background: @bg_panel; color: @text; border: 1px solid @hairline; padding: 4px; }
-QMenu::item { padding: 5px 18px; border-radius: 4px; }
+QToolTip { background: @bg_tooltip; color: @text; border: 1px solid @hairline;
+           padding: @sp_4 @sp_8; }
+QMenu { background: @bg_panel; color: @text; border: 1px solid @hairline;
+        padding: @sp_4; }
+QMenu::item { padding: @sp_4 @sp_16; border-radius: 4px; }
 QMenu::item:selected { background: @bg_raised; }
-QMenu::separator { height: 1px; background: @hairline; margin: 4px 8px; }
+QMenu::separator { height: 1px; background: @hairline; margin: @sp_4 @sp_8; }
 """
 
 

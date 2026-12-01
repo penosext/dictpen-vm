@@ -21,7 +21,7 @@ from typing import Optional
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget,
                                QSlider,
                                QListWidgetItem,
@@ -68,6 +68,29 @@ LOG_FRAME_SIZE_MISMATCH = "尺寸 %dx%d 与我们的 %dx%d 差得超过 %d px �
 # 重建确认与中止框的按钮顺序（默认键都是「取消」，由调用处 setDefaultButton 保证）。
 FRESH_CONFIRM_CHOICES = (T.DLG_FRESH_CONFIRM_BTN, T.DLG_CANCEL_BTN)
 FRESH_ABORT_CHOICES = (T.DLG_FRESH_SKIP_BACKUP_BTN, T.DLG_CANCEL_BTN)
+
+# U3 C3/T3：终端要放行的宿主快捷键。本步只定义，不接线。
+RESERVED_TERMINAL_SHORTCUTS = ("Ctrl+B", "Ctrl+`")
+TOGGLE_SIDEBAR_SHORTCUT = "Ctrl+B"
+
+
+def set_kind(widget, kind: str) -> None:
+    """设置按钮档位并立即重算样式；`kind` ∈ primary/secondary/text/danger。"""
+    if kind not in ("primary", "secondary", "text", "danger"):
+        raise ValueError(f"未知按钮档位：{kind}")
+    if widget is None:
+        return
+    try:
+        if widget.property("kind") == kind:
+            return
+        widget.setProperty("kind", kind)
+        style = widget.style()
+        style.unpolish(widget)
+        style.polish(widget)
+        widget.update()
+    except AttributeError:
+        # 测试里的 QMessageBox 桩不是真 QWidget。
+        pass
 
 TOOLTIPS = {T.TB_START_BTN: T.TIP_START_TIP,
             T.TB_STOP_BTN: T.TIP_STOP_TIP,
@@ -644,8 +667,11 @@ class ConsoleWindow(QMainWindow):
         self._build_zoom_menu(tb)
         self._build_pack_menu(tb)
         self.act_drawer = self._tb_action(tb, T.TB_SIDEBAR_BTN, self._toggle_drawer, checkable=True)
-        self.act_drawer.setShortcut(QKeySequence("Tab"))
+        self.act_drawer.setShortcut(QKeySequence(TOGGLE_SIDEBAR_SHORTCUT))
         self.act_drawer.setChecked(True)
+        # 工具条按钮只在键盘导航时出现焦点环（鼠标点击不抢焦点）。
+        for button in tb.findChildren(QToolButton):
+            button.setFocusPolicy(Qt.TabFocus)
 
     def _build_zoom_menu(self, tb) -> None:
         """缩放档位（`39` §4.2）：扁屏在 `fit` 下由**高度**定倍率（1020×240 只能 1×），
@@ -860,6 +886,7 @@ class ConsoleWindow(QMainWindow):
         # 「立即断电」：底层现象是"拔插头"（`dpctl down --force`），不进主区（#71）。
         self.btn_cut = QPushButton(T.TB_CUT_BTN)
         self.btn_cut.setToolTip(T.TIP_CUT_TIP)
+        set_kind(self.btn_cut, "danger")
         self.btn_cut.clicked.connect(self._cut_clicked)
         row2.addWidget(self.btn_cut)
         # `--fresh` 的入口只放这里、且**必须**二次确认（决策 #15/#71）：它抹的是这一台的
@@ -892,6 +919,41 @@ class ConsoleWindow(QMainWindow):
         self.tabs.setCurrentIndex(2)
         self.tabs.currentChanged.connect(self._on_tab_changed)
         lay.addWidget(self.tabs)
+
+    def _focus_order(self) -> list:
+        """Tab 链：工具条 → 画面 → 标签页 → 当前页控件 → 其余可聚焦控件。"""
+        chain = [b for b in self.toolbar.findChildren(QToolButton)
+                 if b.isVisible() and b.isEnabled()
+                 and b.focusPolicy() != Qt.NoFocus]
+        chain += [self.canvas, self.tabs.tabBar()]
+        page = self.tabs.currentWidget()
+        if page is not None:
+            for widget in page.findChildren(QWidget):
+                if (widget.isVisible() and widget.isEnabled()
+                        and widget.focusPolicy() != Qt.NoFocus):
+                    chain.append(widget)
+        for widget in self.findChildren(QWidget):
+            if (widget not in chain and widget.isVisible() and widget.isEnabled()
+                    and widget.focusPolicy() != Qt.NoFocus):
+                chain.append(widget)
+        return chain
+
+    def focusNextPrevChild(self, next: bool) -> bool:       # noqa: N802
+        order = self._focus_order()
+        if not order:
+            return False
+        current = QApplication.focusWidget()
+        try:
+            index = order.index(current)
+        except ValueError:
+            index = -1
+        step = 1 if next else -1
+        for i in range(1, len(order) + 1):
+            widget = order[(index + step * i) % len(order)]
+            if widget.isVisible() and widget.isEnabled():
+                widget.setFocus(Qt.TabFocusReason)
+                return True
+        return False
 
     def _on_tab_changed(self, index: int) -> None:
         """进「配置」页刷一次读数：这一页的数**全是别人的动作改的**（起机、关机、扩容），
@@ -1786,6 +1848,9 @@ class ConsoleWindow(QMainWindow):
             self.stack.setCurrentWidget(self.empty)
         self.act_start.setEnabled(self._can_start(dec))
         running = dec.view not in (R.VIEW_VM_DOWN, R.VIEW_NO_PACK)
+        if hasattr(self, "toolbar"):
+            set_kind(self.toolbar.widgetForAction(self.act_start),
+                     "secondary" if running else "primary")
         st_fast = harness.fast_status(self.pack)
         self.act_fast.setEnabled(bool(st_fast.get("ready")) and self._can_start(dec))
         self.act_fast.setToolTip(
@@ -2230,6 +2295,7 @@ class ConsoleWindow(QMainWindow):
         box.setText(T.dlg_fresh_question(pack))
         box.setInformativeText(fresh_warning_text(pack, path, size))
         ok = box.addButton(FRESH_CONFIRM_CHOICES[0], QMessageBox.DestructiveRole)
+        set_kind(ok, "danger")
         cancel = box.addButton(FRESH_CONFIRM_CHOICES[1], QMessageBox.RejectRole)
         box.setDefaultButton(cancel)          # 回车 = 取消
         box.exec()
@@ -2822,7 +2888,7 @@ class _EmptyPane(QWidget):
             b = QPushButton(label)
             if i == 0:
                 # 一组出口里的**第一个**是主按钮（`31-…` §3 的排法就是主动词在前）
-                b.setObjectName("primary")
+                set_kind(b, "primary")
             b.setToolTip(TOOLTIPS.get(label.split()[0], ""))
             b.clicked.connect(lambda _=False, s=slot: s())
             self.row_lay.addWidget(b)
