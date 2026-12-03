@@ -399,6 +399,33 @@ def _argv(args: list) -> list:
              os.path.join(ROOT, "scripts", "dpctl.py")] + list(args))
 
 
+def bwrap_pack_names() -> list[str]:
+    names = []
+    for name in DPCTL.packlib.pack_names():
+        try:
+            cfg = DPCTL.packlib.load_pack(name).data.get("bwrap", {})
+            if cfg.get("entry") and not cfg.get("experimental"):
+                names.append(name)
+        except DPCTL.PackError:
+            continue
+    return names
+
+
+def bwrap_console_argv(pack: str, amr: str | None) -> list[str]:
+    args = ["up", "--mode", "bwrap", "--pack", pack]
+    if amr:
+        args.extend(["--amr", amr])
+    return _argv(args)
+
+
+def miniapp_pack_names() -> list[str]:
+    return DPCTL.packlib.pack_names()
+
+
+def miniapp_runtime_dir(pack: str) -> str:
+    return os.environ.get(DPCTL.miniapp_runtime_env(pack), "")
+
+
 def run_dpctl(args: list, timeout: int = 300) -> tuple[int, str]:
     """跑一条 dpctl 子命令，返回 (rc, 合并输出)。不用 shell：参数原样传递。"""
     log = os.path.join(VM, "console-dpctl.log")

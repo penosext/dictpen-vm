@@ -3,6 +3,24 @@
 **A7pro / RV1106 / YoudaoOS**（a6pro 同族，`rv1106-linux-erofs` runtime）。
 面板 640×172。
 
+## 内置 bwrap 安装小程序（Phase 4，2026-12-02）
+
+本次在 Windows 控制台选择「启动小程序」→「bwrap 内置」→ `a7pro`。使用 A7 Pro 只读固件中 `/oem/secondary/etc/miniapp/resources/presetpkgs/8001650599023931.amr` 的原装播放器。其清单与现有 `vm/state-a7pro.img` 中已预置的播放器一致，版本为 2.13.0，OTA 为 4.13.0，原生库位于 `libs/arm-y09/`。提取副本的 SHA-256 为 `87cb558df8947dd79d2d915e9dde8e154d50b358a4d320afae9835def5f9bec3`。
+
+```powershell
+python scripts/dpctl.py up --mode bwrap --pack a7pro --amr vm/bwrap/phase4-a7pro-8001650599023931.amr
+```
+
+整机与 bwrap 共用基盘 `vm/state-a7pro.img`（SHA-256 `b819f472e905379399008f66473ffc52c81214d04dfb1f44a603cb4cff1745f5`）。整机使用该盘的临时 qcow2 写层，bwrap 只读挂载基盘并将写入留在会话覆盖层。
+
+- **整机**在 miniapp 写出 `/tmp/MiniappCreateFinishFlag` 后，经 `/etc/init.d/S21mountall.sh` 调用 `/usr/bin/notify_APP_run_2nd.sh`。脚本发送 `system_boot_phase2.status` 并创建 `/tmp/SecondaryStartupFlag`，随后 `/usr/bin/miniapp` 监听 `/var/run/miniapp-dbg.socket`。整机冷启动 75.3 秒时，`miniapp_cli memoryApp` 已返回应用及组件。
+- **修复前的 bwrap** 已具备相同的调试配置和总线，miniapp 已写出第一阶段的 `Finish`，但反复读取二阶段标志得到 `ENOENT`。CLI 连接 socket 同样返回 `ENOENT`，尽管 CLI 退出码是 0。原测试等待 socket 180 秒后超时。
+- **启用 `--amr` 后**，启动器按整机时序执行原通知脚本，再等桌面最后一次启动跳转，避免首页盖住刚启动的小程序。验收使用 `memoryApp` 的实际 `App(...)` 和 `Component(...)` 输出。触摸走 ARM 格式的 FIFO，DRM 适配层回答该 FIFO 的 evdev 能力查询，解决原来 `EVIOCGVERSION` 在 qemu-arm 下返回 `ENOSYS` 的问题。
+
+本地对照记录在 `vm/bwrap/`。整机见 `phase4-a7pro-dpctl-control.log`，二阶段脚本见 `phase4-a7pro-boot-notify.log`，修复前的文件访问见 `a7pro-1796273194209341000.log`，修复后的 CLI 应答见 `a7pro-1796274287633369800.log` 的 `A7MEMORY` 行。
+
+最终控制台实测安装与启动均返回 `ret=0`，appid 为 `8001650599023931`。从点击启动到播放器首帧为 28.51 秒（640×172）。在播放器页点左下角 `(28,141)` 后进入“播放设置”，显示“定时关闭”和“倍速设置”。关窗后 dpctl 返回 0，状态盘 SHA-256 与启动前一致。计时见 `vm/bwrap/phase4-a7pro-final-player.log`，固件应答见 `vm/bwrap/a7pro-1796274363246937600.log`，点击前后截图分别为同目录的 `phase4-a7pro-before.png` 和 `phase4-a7pro-after.png`。本次验收覆盖安装、显示和输入，音频输出未经验证。
+
 ## 现状（2026-10-02 更新）
 
 | 环节 | 状态 |

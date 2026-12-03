@@ -519,3 +519,9 @@ glibc 2.23**；一旦覆盖存储符号，`loadNmtPatch` 在 `/userdisk/uresourc
 SoundPlayer 报 ALSA `Invalid value for card`。补第二块 `usb-audio` 后
 `dpctl audio-check` 通过（端点峰值约 34.5%~34.9%）。SoundPlayer 由厂商 init
 自启，本包不需要额外脚本。随身听的 USB 上传目录是 `/userdisk/Music/`（大写 M）。
+
+## qemu-user + bwrap 首页启动
+
+在项目根目录运行 `python scripts/dpctl.py up --mode bwrap --pack x5pro`。使用已初始化并关机的状态盘。
+
+快速启动时曾在 `JQuick::Updater::AppUpdateManager::taskRunner()` 抛出 `std::system_error`。诊断记录的 errno 为 22，返回地址位于固件 `libfalcon.so+0x298f30`，对应工作线程首次加锁失败。构造函数先启动工作线程，随后才初始化该线程访问的队列和互斥锁。机型包的 `patches/updater-start.c` 让工作线程等到构造函数返回，再执行原来的任务循环。此库仅在 bwrap 模式编译并加载到 miniapp。修复后已验证 800×254 固件首页。
