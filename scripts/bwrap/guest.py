@@ -94,7 +94,7 @@ fds = [os.open(path, os.O_RDWR | os.O_NONBLOCK) for path in ("input/by-path/axs_
 # tslib queries evdev capabilities before reading BTN_TOUCH. Provide a kernel
 # input device under the names declared by the pack.
 touch_fd = None
-if cfg.get("touch_paths") and not cfg.get("amr_touch_fifo"):
+if cfg.get("touch_paths") and not (cfg.get("amr_touch_fifo") or cfg.get("amr_weston_touch")):
     subprocess.run(["modprobe", "uinput"], check=False)
     try:
         touch_fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
@@ -201,6 +201,7 @@ def start_amr():
     print(f"AMR: started appid={appid}", flush=True)
 
 
+weston_input = None
 children = []
 log_thread = None
 try:
@@ -225,8 +226,17 @@ try:
             weston = "/userdata/debweston"
             parent_args = ["--socket=parent" if arg == "--socket=wayland-0" else arg for arg in args]
             (runtime / "parent").unlink(missing_ok=True)
-            children.append(subprocess.Popen(["weston"] + parent_args,
-                            env=dict(os.environ, DISPLAY=":9", XDG_RUNTIME_DIR=str(runtime))))
+            env = dict(os.environ, DISPLAY=":9", XDG_RUNTIME_DIR=str(runtime))
+            if cfg.get("amr_weston_touch"):
+                # 由父合成器选定触摸焦点，嵌套的 Weston 再换算到固件窗口坐标。
+                weston_input, peer = socket.socketpair(type=socket.SOCK_DGRAM)
+                with peer:
+                    env["DICTPEN_TOUCH_FD"] = str(peer.fileno())
+                    parent_args.append("--modules=" + os.environ["DICTPEN_WESTON_TOUCH"])
+                    children.append(subprocess.Popen(["weston"] + parent_args, env=env,
+                                                     pass_fds=(peer.fileno(),)))
+            else:
+                children.append(subprocess.Popen(["weston"] + parent_args, env=env))
             for _ in range(100):
                 if (runtime / "parent").is_socket():
                     break
@@ -304,7 +314,11 @@ try:
     first_stage = root / "tmp/MiniappCreateFinishFlag"
     # 过去先等首页 90 秒，再等调试服务 90 秒。安装只需要调试服务。
     deadline = time.monotonic() + (180 if amr_pending else 90)
-    with open("/dev/disk/by-id/virtio-pen-frame","r+b",buffering=0) as output:
+    # 宿主直接读取块设备后面的 raw 文件。AMR 帧和序号各自写透后才可发布，
+    # 避免界面已经跳转、宿主仍要等 Linux 脏页后台回写。
+    flags = os.O_RDWR | (os.O_DSYNC if amr_pending else 0)
+    frame_fd = os.open("/dev/disk/by-id/virtio-pen-frame", flags)
+    with os.fdopen(frame_fd, "r+b", buffering=0) as output:
         while children[-1].poll() is None:
             fb = root / "vfb/vfb0"
             data = fb.read_bytes() if fb.exists() else b""
@@ -368,6 +382,9 @@ try:
                     break
                 if len(fields)==4 and fields[0]=="touch":
                     x,y,down=map(int,fields[1:])
+                    if weston_input is not None:
+                        weston_input.send(struct.pack("=iii", x, y, down))
+                        continue
                     events=[(3,0,x),(3,1,y),(1,330,down),(0,0,0)]
                     fd = fds[0] if touch_fd is None else touch_fd
                     fmt = "<IIHHi" if touch_fd is None else "<qqHHi"
@@ -378,5 +395,7 @@ finally:
     for child in reversed(children):
         if child.poll() is None:
             child.terminate()
+    if weston_input is not None:
+        weston_input.close()
     if log_thread is not None:
         log_thread.join(timeout=2)

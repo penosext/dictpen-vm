@@ -90,6 +90,8 @@ size_mb = 2048
 entry = "/usr/bin/miniapp"
 arch = "aarch64"
 display = "wayland"
+# miniapp 通过嵌套 Weston 接收 wl_touch。
+amr_weston_touch = true
 files = ["patches/libyocr.so", "patches/libYoudaoStitch.so", "patches/libydhal_devices.so", "patches/librknnrt.so", "patches/librknnrt-oem.so", "patches/libyshake_class.so"]
 touch_paths = ["/dev/input/by-path/axs_ts"]
 compositor_archives = ["../_shared/weston.tar", "../_shared/weston9.tar"]

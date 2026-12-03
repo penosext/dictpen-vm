@@ -218,6 +218,8 @@ def launch(dp, pack, headless, amr=None):
                 settings["amr_boot_notify"] = cfg["amr_boot_notify"]
             if cfg.get("amr_home_ready_log"):
                 settings["amr_home_ready_log"] = cfg["amr_home_ready_log"]
+            if cfg.get("amr_weston_touch"):
+                settings["amr_weston_touch"] = True
             if cfg.get("amr_env"):
                 settings["env"] = {**settings["env"], **cfg["amr_env"]}
         config.write_text(json.dumps(settings))
@@ -244,7 +246,10 @@ def launch(dp, pack, headless, amr=None):
                         archive.addfile(info, stream)
                 else:
                     archive.add(source, arcname=f"model/{i}")
-            for src in ("boot.sh","guest.py","vfb.c","kms.c"):
+            sources = ["boot.sh", "guest.py", "vfb.c", "kms.c"]
+            if settings.get("amr_weston_touch"):
+                sources.append("weston_touch.c")
+            for src in sources:
                 path = Path(__file__).with_name("bwrap") / src
                 # Git for Windows may check text files out with CRLF.
                 dest = temp / src

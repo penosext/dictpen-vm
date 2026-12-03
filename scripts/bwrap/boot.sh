@@ -74,6 +74,18 @@ if python3 -c 'import json,sys; sys.exit(json.load(open("config.json"))["display
         apt-get install -y --no-install-recommends xvfb weston
     fi
 fi
+if [ -f weston_touch.c ]; then
+    # 模块运行在辅助机原生的 Weston 10 内，使用该版本的头文件与库。
+    if ! command -v gcc >/dev/null || ! pkg-config --exists libweston-10 wayland-server; then
+        apt-get update -qq
+        apt-get install -y --no-install-recommends gcc libc6-dev pkg-config libweston-10-dev libwayland-dev
+    fi
+    export DICTPEN_WESTON_TOUCH="/var/cache/dictpen-weston-touch-$(pkg-config --modversion libweston-10)-$(sha256sum weston_touch.c | cut -d' ' -f1).so"
+    if [ ! -s "$DICTPEN_WESTON_TOUCH" ]; then
+        gcc -shared -fPIC -O2 weston_touch.c -o "$DICTPEN_WESTON_TOUCH.tmp" $(pkg-config --cflags --libs libweston-10 wayland-server)
+        mv "$DICTPEN_WESTON_TOUCH.tmp" "$DICTPEN_WESTON_TOUCH"
+    fi
+fi
 if [ -f weston9.tar ]; then
     # The pack's DRM build omits Pango, which the nested Wayland backend
     # loads for window decorations. Keep this library tree compositor-only.

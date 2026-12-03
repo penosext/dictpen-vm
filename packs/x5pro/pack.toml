@@ -86,3 +86,5 @@ touch_paths = ["/dev/input/by-path/axs_ts"]
 board_model = "Cvitek Cv1826 for Youdao Cherry V0 version"
 exec_helpers = true
 armhf_preload_source = "patches/updater-start.c"
+# winInputLoop 按 ARM 的 16 字节 input_event 读取面板坐标。
+amr_touch_fifo = true
