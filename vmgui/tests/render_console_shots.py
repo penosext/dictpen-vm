@@ -17,6 +17,9 @@ OUT = ROOT / "vm" / "scratch" / "ui-audit" / "screens" / "u3"
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--scale", default="1.0")
+    ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--geometry", default=None,
+                    help="把每个场景的可见控件几何写到这个文件")
     args = ap.parse_args(argv)
     os.environ.pop("QT_QPA_PLATFORM", None)
     os.environ["QT_SCALE_FACTOR"] = args.scale
@@ -47,8 +50,9 @@ def main(argv=None) -> int:
 
     app = QApplication([])
     theme.apply(app)
-    out = OUT / f"dpr{args.scale.replace('.', '')}"
+    out = Path(args.out) / f"dpr{args.scale.replace('.', '')}"
     out.mkdir(parents=True, exist_ok=True)
+    geom_file = open(args.geometry, "w", encoding="utf-8") if args.geometry else None
 
     cfg = Config.load(cli_overrides={
         "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
@@ -68,6 +72,20 @@ def main(argv=None) -> int:
         path = out / name
         QWidget.grab(widget).save(str(path))
         print("saved", path)
+        if geom_file is not None:
+            for child in [widget] + widget.findChildren(QWidget):
+                if not child.isVisible():
+                    continue
+                pos = child.mapTo(widget, QPoint(0, 0))
+                label = child.objectName()
+                if not label and hasattr(child, "text"):
+                    try:
+                        label = child.text().replace("\n", " ")[:40]
+                    except TypeError:
+                        label = ""
+                geom_file.write(
+                    f"{name}\t{type(child).__name__}\t{label}\t"
+                    f"{pos.x()},{pos.y()},{child.width()},{child.height()}\n")
 
     def set_tab(index, name):
         win.tabs.blockSignals(True)
@@ -179,6 +197,8 @@ def main(argv=None) -> int:
     board.close()
 
     win.close()
+    if geom_file is not None:
+        geom_file.close()
     print("platform", app.platformName(), "scale", args.scale)
     return 0
 

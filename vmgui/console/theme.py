@@ -121,7 +121,7 @@ QPlainTextEdit { background: @bg_sunken; color: @text_code; border: 0;
                  font-family: @mono; font-size: @fs_small; padding: @sp_8;
                  selection-background-color: @selection_bg;
                  selection-color: @selection_text; min-height: @control_min; }
-QLineEdit { background: @bg_sunken; color: @text; border: 1px solid @border_control;
+QLineEdit { background: @bg_sunken; color: @text; border: 2px solid @border_control;
             border-radius: 6px; padding: @sp_8 @sp_12; font-family: @mono;
             font-size: @fs_small; margin: @sp_8; min-height: @control_min; }
 QLineEdit:disabled { color: @text_disabled; border-color: @hairline_off; }
@@ -132,7 +132,7 @@ QListWidget { background: @bg_sunken; color: @text; border: 1px solid @hairline;
 QListWidget::item { padding: @sp_4 @sp_8; border-radius: 4px; }
 QListWidget::item:hover { background: @bg_panel; }
 QListWidget::item:selected { background: @bg_raised; color: @text; }
-QSlider { min-height: @control_min; }
+QSlider { min-height: @control_min; border: 2px solid transparent; }
 QSlider::groove:horizontal { height: 4px; background: @bg_sunken;
                              border: 1px solid @border_control; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: @accent; border-radius: 2px; }
@@ -157,14 +157,22 @@ QPushButton[kind="text"]:disabled,
 QPushButton[kind="text"]:disabled:hover { background: transparent;
               border-color: transparent; color: @text_disabled; }
 
-QPushButton[kind="primary"], QPushButton#primary { background: @accent;
+QPushButton[kind="primary"] { background: @accent;
               color: @primary_text; border-color: @accent; font-weight: 600; }
-QPushButton[kind="primary"]:hover, QPushButton#primary:hover {
-              background: @accent_hover; border-color: @accent_hover; }
-QPushButton[kind="primary"]:pressed, QPushButton#primary:pressed {
-              background: @accent_press; border-color: @accent_press; }
-QPushButton[kind="primary"]:disabled, QPushButton#primary:disabled,
-QPushButton[kind="primary"]:disabled:hover, QPushButton#primary:disabled:hover {
+QPushButton#primary { background: @accent; color: @primary_text;
+              border-color: @accent; font-weight: 600; }
+QPushButton[kind="primary"]:hover { background: @accent_hover;
+              border-color: @accent_hover; }
+QPushButton#primary:hover { background: @accent_hover;
+              border-color: @accent_hover; }
+QPushButton[kind="primary"]:pressed { background: @accent_press;
+              border-color: @accent_press; }
+QPushButton#primary:pressed { background: @accent_press;
+              border-color: @accent_press; }
+QPushButton[kind="primary"]:disabled,
+QPushButton[kind="primary"]:disabled:hover { background: transparent;
+              color: @text_disabled; border-color: @hairline_off; }
+QPushButton#primary:disabled, QPushButton#primary:disabled:hover {
               background: transparent; color: @text_disabled;
               border-color: @hairline_off; }
 

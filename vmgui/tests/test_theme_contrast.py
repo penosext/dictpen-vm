@@ -1,4 +1,4 @@
-"""U3 A：真实前景/背景组合的 WCAG 对比度，以及 QSS 里不得有颜色字面量。"""
+"""U3/U3.1 A/D：从 QSS 自动提取前景/背景配对并校验 WCAG 阈值。"""
 from __future__ import annotations
 
 import re
@@ -26,25 +26,62 @@ REQUIRED = (
     "success", "focus", "border_control", "selection_bg", "selection_text",
 )
 
-# 每条都对应 QSS 里的一条真实规则（前景令牌 × 背景令牌）。
-PAIRS = (
-    ("text_faint", "bg", 4.5),
-    ("text_faint", "bg_panel", 4.5),
-    ("text_disabled", "bg_raised", 3.0),
-    ("text_disabled", "bg_panel", 3.0),
-    ("danger_text", "bg", 4.5),
-    ("danger_text", "bg_panel", 4.5),
-    ("danger_border", "bg", 3.0),
-    ("success", "bg", 4.5),
-    ("focus", "bg", 3.0),
-    ("focus", "bg_panel", 3.0),
-    ("focus", "bg_raised", 3.0),
-    ("focus", "bg_sunken", 3.0),
-    ("border_control", "bg", 3.0),
-    ("border_control", "bg_panel", 3.0),
-    ("border_control", "bg_sunken", 3.0),
-    ("selection_text", "selection_bg", 4.5),
+# D2：只写 color 不写 background 的规则必须在这里显式声明背景。
+# 顺序匹配；最后两条只给窗口根控件兜底。
+TEXT_BACKGROUNDS = (
+    ("QToolTip", "bg_tooltip"),
+    ("QPlainTextEdit", "bg_sunken"),
+    ("QLineEdit", "bg_sunken"),
+    ("QListWidget", "bg_sunken"),
+    ("QStatusBar", "bg_panel"),
+    ("QCheckBox", "bg_panel"),
+    ("QTabBar", "bg_panel"),
+    ("QMenu", "bg_panel"),
+    ("identityNote", "bg_panel"),
+    ("fileSection", "bg_panel"),
+    ("spaceNote", "bg_panel"),
+    ("QSlider", "bg_panel"),
+    ("QToolBar", "bg"),
+    ("QPushButton", "bg_raised"),
+    ("QToolButton", "bg_raised"),
+    ("QLabel", "bg"),
+    ("QWidget", "bg"),
+    ("QDialog", "bg"),
+    ("QMainWindow", "bg"),
 )
+
+# D1：只有这些控件的边框算“控件边界”；按钮靠填充与文字识别。
+BORDER_CONTROLS = ("QLineEdit", "QCheckBox::indicator", "QSlider::groove",
+                   "QSlider::handle")
+
+RULE = re.compile(r"([^{}]+)\{([^{}]*)\}", re.S)
+TOKEN = re.compile(r"@([a-z0-9_]+)")
+
+
+def _rules():
+    return [(sel.strip(), body) for sel, body in RULE.findall(theme._QSS)]
+
+
+def _decls(body: str):
+    out = {}
+    for part in body.split(";"):
+        if ":" not in part:
+            continue
+        key, value = part.split(":", 1)
+        out.setdefault(key.strip(), value.strip())
+    return out
+
+
+def _token(value: str):
+    m = TOKEN.search(value)
+    return m.group(1) if m else None
+
+
+def _assumed_bg(selector: str):
+    for needle, bg in TEXT_BACKGROUNDS:
+        if needle in selector:
+            return bg
+    return None
 
 
 class TestThemeContrast(unittest.TestCase):
@@ -52,13 +89,9 @@ class TestThemeContrast(unittest.TestCase):
         missing = [n for n in REQUIRED if n not in theme.TOKENS]
         self.assertEqual(missing, [], f"缺少令牌：{missing}")
 
-    def test_contrast_pairs(self):
-        bad = []
-        for fg, bg, need in PAIRS:
-            got = ratio(theme.TOKENS[fg], theme.TOKENS[bg])
-            if got < need:
-                bad.append(f"{fg} on {bg}: {got:.2f} < {need}")
-        self.assertEqual(bad, [], "\n".join(bad))
+    def test_qss_has_no_hex_literals(self):
+        found = re.findall(r"#[0-9a-fA-F]{3,8}", theme._QSS)
+        self.assertEqual(found, [], f"QSS 里还有颜色字面量：{found}")
 
     def test_disabled_range_and_below_faint(self):
         t = theme.TOKENS
@@ -72,9 +105,55 @@ class TestThemeContrast(unittest.TestCase):
                 bad.append(f"disabled 比 faint 只低 {gap:.2f}（{bg}）")
         self.assertEqual(bad, [], "\n".join(bad))
 
-    def test_qss_has_no_hex_literals(self):
-        found = re.findall(r"#[0-9a-fA-F]{3,8}", theme._QSS)
-        self.assertEqual(found, [], f"QSS 里还有颜色字面量：{found}")
+    def test_text_pairs_from_qss(self):
+        t = theme.TOKENS
+        bad = []
+        for selector, body in _rules():
+            decls = _decls(body)
+            color = decls.get("color")
+            if not color:
+                continue
+            fg = _token(color)
+            if fg is None:
+                continue
+            bg_value = decls.get("background") or decls.get("background-color")
+            bg = _token(bg_value) if bg_value else None
+            if not bg:
+                bg = _assumed_bg(selector)
+            if not bg:
+                bad.append(f"{selector}: color 依赖的背景未声明")
+                continue
+            got = ratio(t[fg], t[bg])
+            disabled = ":disabled" in selector
+            if disabled and bg in ("bg_raised", "bg_panel"):
+                ok = 3.0 <= got <= 3.6
+            else:
+                ok = got >= (3.0 if disabled else 4.5)
+            if not ok:
+                bad.append(f"{selector}: {fg} on {bg} = {got:.2f}")
+        self.assertEqual(bad, [], "\n".join(bad))
+
+    def test_control_borders_from_qss(self):
+        t = theme.TOKENS
+        bad = []
+        for selector, body in _rules():
+            if ":disabled" in selector:
+                continue
+            if not any(name in selector for name in BORDER_CONTROLS):
+                continue
+            decls = _decls(body)
+            border = decls.get("border") or decls.get("border-color")
+            if not border:
+                continue
+            token = _token(border)
+            if token is None:
+                continue
+            # 控件边界落在父容器上，不取该规则自己的填充色。
+            for bg in ("bg", "bg_panel", "bg_sunken"):
+                got = ratio(t[token], t[bg])
+                if got < 3.0:
+                    bad.append(f"{selector}: border {token} on {bg} = {got:.2f}")
+        self.assertEqual(bad, [], "\n".join(bad))
 
 
 if __name__ == "__main__":
