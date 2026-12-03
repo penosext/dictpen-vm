@@ -57,7 +57,6 @@ class Frame:
     scrollback_total: int
     dirty: dict                        # y -> tuple[Cell, ...]
     generation: int
-    scroll_shift: int = 0
 
 
 _ANSI = {
@@ -189,10 +188,6 @@ class TerminalModel:
         self._scrollback = max(0, int(scrollback))
         self._history: deque = deque(maxlen=self._scrollback or 1)
         self._scrollback_total = 0
-        self._pending_shift = 0
-        self._last_frame_rows = None
-        self._last_raw_rows = None
-        self._last_frame_cols = 0
         self._title = ""
         self._global_modes: set = set()
         self._hidden = False
@@ -304,36 +299,16 @@ class TerminalModel:
             return dirty
 
     def take_frame(self) -> Frame:
-        """一次加锁浅拷贝脏行，Cell 转换放在锁外；滚屏时复用上一帧行缓存。"""
+        """一次加锁浅拷贝脏行，Cell 转换放在锁外。"""
         with self._lock:
             screen = self._active
             cols = self._cols
             rows_n = self._rows
             full = self._full_frame_pending
-            shift = 0
             if full:
                 rows = range(rows_n)
-                self._pending_shift = 0
             else:
-                shift = min(self._pending_shift, rows_n)
-                self._pending_shift = 0
-                if (shift and shift < rows_n
-                        and self._last_frame_rows is not None
-                        and self._last_raw_rows is not None
-                        and self._last_frame_cols == cols):
-                    top_now = tuple(
-                        self._raw_row(screen, screen.buffer[y], cols)
-                        for y in range(rows_n - shift))
-                    if top_now == self._last_raw_rows[shift:]:
-                        rows = range(rows_n - shift, rows_n)
-                    else:
-                        shift = 0
-                        rows = sorted(y for y in screen.dirty
-                                      if 0 <= y < rows_n)
-                else:
-                    shift = 0
-                    rows = sorted(y for y in screen.dirty
-                                  if 0 <= y < rows_n)
+                rows = sorted(y for y in screen.dirty if 0 <= y < rows_n)
             raw = {y: self._raw_row(screen, screen.buffer[y], cols)
                    for y in rows}
             screen.dirty.clear()
@@ -343,30 +318,11 @@ class TerminalModel:
                     screen is self._alt, 1 in self._global_modes,
                     2004 in self._global_modes, self._title,
                     len(self._history), self._scrollback_total,
-                    self._generation, shift)
+                    self._generation)
         (cols, rows_n, cx, cy, visible, alt, app_cursor, bracket,
-         title, hist_len, total, generation, shift) = meta
+         title, hist_len, total, generation) = meta
         dirty = {y: self._cells_from_raw(row, cols)
                  for y, row in raw.items()}
-        if full:
-            merged = [()] * rows_n
-            for y, row in dirty.items():
-                merged[y] = row
-            self._last_frame_rows = tuple(merged)
-            self._last_raw_rows = tuple(raw[i] for i in range(rows_n))
-            self._last_frame_cols = cols
-        elif shift:
-            merged = list(self._last_frame_rows[shift:]) + [()] * shift
-            for y, row in dirty.items():
-                merged[y] = row
-            self._last_frame_rows = tuple(merged)
-            self._last_raw_rows = (tuple(self._last_raw_rows[shift:])
-                                   + tuple(raw[y] for y in
-                                           range(rows_n - shift, rows_n)))
-            self._last_frame_cols = cols
-        else:
-            self._last_frame_rows = None
-            self._last_raw_rows = None
         return Frame(
             cols=cols,
             rows=rows_n,
@@ -379,7 +335,6 @@ class TerminalModel:
             scrollback_total=total,
             dirty=dirty,
             generation=generation,
-            scroll_shift=shift,
         )
 
     @property
@@ -509,9 +464,6 @@ class TerminalModel:
         self._active = self._alt
         self._target.screen = self._alt
         self._alt.dirty.update(range(self._rows))
-        self._pending_shift = 0
-        self._last_frame_rows = None
-        self._last_raw_rows = None
 
     def _leave_alt(self, mode: int) -> None:
         if self._active is not self._alt:
@@ -521,9 +473,6 @@ class TerminalModel:
         self._active = self._primary
         self._target.screen = self._primary
         self._primary.dirty.update(range(self._rows))
-        self._pending_shift = 0
-        self._last_frame_rows = None
-        self._last_raw_rows = None
 
     def _reset_state(self, current) -> None:
         """RIS（ESC c）：清全局模式、回主屏，另一块屏也 reset。"""
@@ -538,20 +487,16 @@ class TerminalModel:
         self._global_modes.clear()
         self._hidden = False
         self._full_frame_pending = True
-        self._pending_shift = 0
-        self._last_frame_rows = None
-        self._last_raw_rows = None
 
     def _capture_scroll(self, screen) -> None:
+        """滚屏时把顶行存入回滚历史（O(1)，不涉及帧快路径）。"""
         if screen is not self._primary:
             return
         top, bottom = screen.margins or (0, screen.lines - 1)
         if screen.cursor.y != bottom or top != 0 or bottom != screen.lines - 1:
             return
-        self._pending_shift += 1
         if not self._scrollback:
             return
-        # pyte 的 index() 是把行字典重新指向，不会回头改旧行，所以直接存引用（O(1)）。
         self._history.append(screen.buffer[0])
         self._scrollback_total += 1
 
@@ -598,6 +543,3 @@ class TerminalModel:
             self._cols, self._rows = cols, rows
             self._generation += 1
             self._full_frame_pending = True
-            self._pending_shift = 0
-            self._last_frame_rows = None
-            self._last_raw_rows = None
