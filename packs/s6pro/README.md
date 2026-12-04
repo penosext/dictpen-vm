@@ -267,3 +267,7 @@ speaker=card2、数字耳机=card3**，`/etc/asound.conf` 的 `spk_softvol` 也�
 首页截图 `vm/shots/_s6_after_pin.png`。
 
 随身听的 USB 上传目录是 `/userdisk/Music/`（大写 M）。
+
+## bwrap 冷启动实验
+
+提交中的启动器使用 Debian 辅助机的常规引导。另在 Windows 上用同一份 6.1.0-57-amd64 内核、状态盘和原装设置做过精简 initramfs 直启实验。从宿主启动命令到首帧，常规引导单次为 143.1 秒，实验引导两次分别为 118.5 秒和 92.4 秒。后一次显式加载 evdev 和 uinput，98.8 秒时确认点击已进入音量页，随后正常关机。这些是单机实验读数，精简引导尚未集成到 CLI 或控制台。

@@ -92,3 +92,11 @@ extra       = ["patches/perl-tree",         # fixup 素材：Debian armhf perl�
 # 状态盘大小（MiB）：首启要装 preset 应用包，512M 装不下会表现为应用反复重启。
 # 改大只在创建状态盘时生效（--fresh 或删盘）。
 size_mb = 4096
+
+[bwrap]
+amr_touch_fifo = true
+amr_fb_touch_path = "/dev/input/by-path/vm-tp"
+amr_phase2_event = "startup"
+amr_battery = true
+entry = "/usr/bin/miniapp.real"
+touch_paths = ["/dev/input/by-path/axs_ts", "/dev/input/by-path/vm-tp", "/dev/input/by-path/platform-4010000.i2c-event"]

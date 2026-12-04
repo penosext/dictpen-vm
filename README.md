@@ -39,6 +39,74 @@ python scripts\dpctl.py down               :: 关机
 
 只想看笔的屏幕：`run-vm.cmd` 会弹出画面窗口（等价 `dpctl up`，默认显示前端是 vmgui）。
 
+### bwrap 快速启动（A6 Pro、A7 Pro、A7P、P5、S6 Pro、S7 Pro、X3S342、X5 Pro、X6 Pro、X7）
+
+在控制台点「bwrap 快速启动」并选机型，或在仓库根目录运行：
+
+```powershell
+python scripts/dpctl.py up --mode bwrap --pack a7pro
+```
+
+首次使用前，先用整机模式让同一机型完成一次初始化并关机。快速启动只读挂载该机型的固件和状态盘，运行中的写入位于临时层。控制台的「bwrap 快速启动」打开固件首页，画面和点按都在控制台内。点「结束会话」可回到整机控制台，直接关闭控制台也会结束本次 bwrap。命令行默认打开独立画面窗口，关窗结束会话。加 `--headless` 可在终端运行，按 Ctrl+C 退出。
+
+Windows 通过项目的便携 QEMU 启动一个 x86-64 Debian 辅助环境，里面用 bubblewrap 和 qemu-arm 运行固件进程，无需 WSL。第一次需联网下载 Debian 镜像及其运行依赖，后续从 `vm/bwrap/` 复用；每次仍有辅助环境的引导耗时。启动日志也在该目录。默认的「启动」继续使用整机引导。控制台列出已看到固件首页的型号。其余声明了 `experimental = true` 的型号可用上述命令替换包名做实验。
+
+S6 Pro 可在内置 bwrap 会话中安装并启动本地小程序。例如，下面的播放器是 S6 Pro 固件配套的 arm-plum 版本：
+
+```powershell
+python scripts/dpctl.py up --mode bwrap --pack s6pro --amr packs/s6pro/patches/presetpkgs/8001650599023931.amr
+```
+
+也可以打开控制台，点「启动小程序」→「bwrap 内置」→ 选择机型和本地 `.amr` 文件。启动器等待固件调试套接字就绪，再通过 `miniapp_cli` 安装并打开小程序。A7 Pro 还会等待桌面完成最后一次启动跳转。安装仅在本次会话有效。日志 `vm/bwrap/<机型>-<时间戳>.log` 记录 appid 和启动结果，启动失败时控制台会显示客机报错或近期日志。
+
+**同机型连续启动**。点击控制台工具栏的「小程序连开」，选择机型和 AMR。也可从「启动小程序」→「bwrap 内置（复用会话）」进入。第一款小程序出画后，点「打开另一个小程序」即可在同一窗口换包，点「结束会话」释放辅助机。命令行也可以在第一个窗口保持打开时，从另一个终端再次执行带 `--reuse` 的命令：
+
+```powershell
+python scripts/dpctl.py up --mode bwrap --pack s6pro --reuse --amr packs/s6pro/patches/presetpkgs/8080272425914438.amr
+python scripts/dpctl.py up --mode bwrap --pack s6pro --reuse --amr packs/s6pro/patches/presetpkgs/8001650599023931.amr
+```
+
+第一次包含 Debian 和固件宿主的冷启动；后续命令把 AMR 传入已有临时层，等待固件确认安装和启动，输出 appid。画面留在首个窗口。首个命令加 `--headless` 时，全程无窗口，按 Ctrl+C 结束。换机型须先结束当前会话。
+
+**机型验收范围**
+
+| 机型 | 用于验收的 AMR | 已确认的操作 |
+|---|---|---|
+| A7P、P5、X3S342、X5 Pro、X6 Pro、X7 | 各自固件预装的设置 | 安装、出画、点击进入音量页 |
+| A6 Pro、A7 Pro、S7 Pro | 各机型配套播放器 | 安装、出画、点击播放器控件 |
+| S6 Pro | 计算器；固件预装的设置与播放器 | 计算器按键生效；同一会话从设置换到播放器 |
+
+十台机型均已验证单包启动。连续换包使用同一套实现，目前固件实测覆盖 S6 Pro。AMR 的原生库和框架模块须与机型匹配，即使 appid 相同也可能需要不同的平台版本。例如仓库 `amrs/8001650599023931.amr` 带有 arm-pear 库，S6 Pro 应使用上例中的 arm-plum 版本。
+
+P5、X3S342、X6 Pro 首次使用内置 AMR 时会安装 Weston 10 开发依赖并编译触摸模块，后续复用缓存。二阶段启动与触摸适配详见各机型开发记录。[A6 Pro](packs/a6pro/README.md) · [A7 Pro](packs/a7pro/README.md) · [S7 Pro](packs/s7pro/README.md) · [X7](packs/x7/README.md)
+
+### 小程序启动模式
+
+在 Linux 上，点「启动小程序」→「外部运行时目录」，可选择任意已安装的机型包，再选其小程序运行时目录
+和 `.amr` 文件。这条路径仍使用 `--mode miniapp --runtime-dir`。每个机型使用自己的目录，也可以通过
+`DICTPEN_<机型大写>_MINIAPP_DIR` 配置，例如 `DICTPEN_S6PRO_MINIAPP_DIR` 或
+`DICTPEN_A6PRO_MINIAPP_DIR`。命令行用 `--pack NAME` 指定机型，省略时使用 `s6pro`。
+
+S6 Pro 可以直接使用 `vm-s6pro-20261129` 改进包内的 `vm` 目录。其他机型需要单独
+适配小程序运行时。对应目录需包含一行机型包名的 `miniapp-pack` 文件和
+`run-amr.sh`。启动器会传入 `.amr` 路径和 `--no-ssh`（跳过交互式 shell），
+无窗口模式还会传入 `--no-viewer`。启动脚本应在启动失败时返回非零退出码。
+整机固件包的镜像可作为适配输入，各机型的显示、触摸与硬件依赖需分别处理。
+
+运行时需要在 Linux x86-64 环境中将原始 `.tar.zst` 解包到 Linux 文件系统，以保留
+固件的符号链接和执行权限。运行脚本需要 `bwrap` 和 `/usr/bin/qemu-armhf`，打开独立
+画面窗口还需要 Tk、Pillow 和可用的图形会话。Windows 的整机模式使用便携 QEMU。
+
+```sh
+# Linux
+./run-vm.sh --mode miniapp --pack s6pro --runtime-dir "$HOME/vm-s6pro-20261129/vm" --amr ./amrs/example.amr
+```
+
+加 `--headless` 可关闭画面窗口。小程序数据写入改进包的 `run/rootfs`，日志位于同一包的
+`logs`。运行时会复用自己启动的后台服务，关窗口只关闭画面查看器。整机控制台的停止、
+状态与快照功能管理 QEMU 整机会话。需要结束轻量运行时的后台服务时，在 Linux 中结束
+对应的进程。
+
 ### Linux 宿主（Ubuntu / Debian / Fedora）
 
 Linux 不下载 `tools/msys2` 里的 Windows 便携 QEMU，直接用发行版包；其余脚本同理。

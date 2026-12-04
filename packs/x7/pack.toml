@@ -67,3 +67,17 @@ size_mb = 8192
 # 48，那个后台循环永远不 bind。这里直接给 /etc/asound.conf 补同样的别名
 # （tc_digital / dhs_hwplug -> plughw:1,0），其余保持镜像原值。
 "patches/asound.conf" = "/etc/asound.conf"
+
+[bwrap]
+amr_board_model = "Rockchip RK3562 ORANGE LP4 V10 Board"
+amr_phase2_event = "after_first_stage"
+amr_key_profile = "RK3562_Orange_V0"
+amr_battery = true
+entry = "/usr/bin/miniapp"
+arch = "aarch64"
+display = "drm"
+files = ["patches/libfalcon.so", "patches/logo-startup.bin", "patches/logo-ota.bin", "patches/asound.conf", "patches/youdao_hal_audio_config.json", "patches/libvmstorage.so"]
+preload = ["/usr/lib/vmstorage/libvmstorage.so"]
+touch_paths = ["/dev/input/by-path/axs_ts"]
+exec_helpers = true
+board_model = "linux,dummy-virt"

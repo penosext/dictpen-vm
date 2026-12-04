@@ -457,3 +457,7 @@ HAL 配置里的控件号（`speaker_vol_ctl_numid=4`、两个耳机口 `=5`，�
 而笔里是 80%）。现在按包声明读 —— `[audio] volume_card = 2` → `harness.volume_card()`，
 验法是不点 GUI 而是跑控制台自己的代码路径：`python vm/_snd_card_check.py s7pro`
 得到 `{'card': 'Audio_2', 'vol': 80}`。完整过程与作废说明在 docs/固件能力盘点.md §12.18。
+
+## bwrap 内置 AMR
+
+S7 Pro 的 mountall 脚本直接用 ubus 发送 `system_boot_phase2.status`（status 为字符串 0），再创建 `/tmp/SecondaryStartupFlag`。快速启动复用这两步后，固件自己的调试服务开始监听，memoryApp 返回了 206 个组件。fbdev 使用与整机相同的 vm-tp 和厂商触摸节点别名，对同一 FIFO 报告 evdev 能力。原装播放器（8001650599023931）实测 35.6 秒出画，点击（38，193）后进入“播放设置”。日志在 vm/bwrap/s7pro-1796360650059731700.log。

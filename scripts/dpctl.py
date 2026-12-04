@@ -61,6 +61,7 @@ import tempfile
 import time
 import tomllib
 import zlib
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -1388,7 +1389,108 @@ def cmd_pack(args):
         return 1
 
 
+def miniapp_runtime_env(pack):
+    return f"DICTPEN_{re.sub(r'[^A-Z0-9]', '_', pack.upper())}_MINIAPP_DIR"
+
+
+def cmd_up_miniapp(args):
+    if not sys.platform.startswith("linux"):
+        print("dpctl: 当前轻量小程序运行时需要 Linux 宿主。Windows 可用默认整机模式。",
+              file=sys.stderr)
+        return 2
+    pack = args.pack or "s6pro"
+    if pack not in packlib.pack_names():
+        print(f"dpctl: 未知固件包 {pack!r}。", file=sys.stderr)
+        return 2
+    if not args.amr:
+        print("dpctl: miniapp 模式需要 --amr FILE。", file=sys.stderr)
+        return 2
+    amr = Path(args.amr).resolve()
+    if not amr.is_file() or amr.suffix.lower() != ".amr":
+        print(f"dpctl: 找不到 .amr 文件：{amr}", file=sys.stderr)
+        return 2
+    if (args.fresh or args.fast or args.rescue or args.dev or args.display in ("gtk", "vnc")
+            or args.pointer is not None or args.license is not None or not args.scan or not args.audio
+            or any(value is not None for value in (args.sn, args.uuid, args.model, args.sku))):
+        print("dpctl: miniapp 模式支持 --pack NAME、--amr、--runtime-dir、"
+              "--headless 和 --display none。", file=sys.stderr)
+        return 2
+
+    runtime_env = miniapp_runtime_env(pack)
+    runtime = args.runtime_dir or os.environ.get(runtime_env)
+    if not runtime:
+        print(f"dpctl: 请用 --runtime-dir 或 {runtime_env} 指定 {pack} 的小程序运行时目录。",
+              file=sys.stderr)
+        return 2
+    launcher_args = ["--no-ssh"]
+    if args.headless or args.display == "none":
+        launcher_args.append("--no-viewer")
+
+    # The runtime comes from the extracted bundle. Pass paths as positional
+    # parameters so spaces and shell metacharacters remain literal.
+    launch = """
+cd -- "$1" || exit 2
+amr=$2
+pack=$3
+shift 3
+if [ ! -f run-amr.sh ]; then
+    printf '%s 小程序运行时目录缺少 run-amr.sh。\\n' "$pack" >&2
+    exit 2
+fi
+if [ -f miniapp-pack ]; then
+    if [ "$(cat miniapp-pack)" != "$pack" ]; then
+        printf '运行时的 miniapp-pack 与所选机型 %s 不匹配。\\n' "$pack" >&2
+        exit 2
+    fi
+elif [ "$pack" != s6pro ]; then
+    printf '%s 需要提供对应机型的运行时及其 miniapp-pack 文件。\\n' "$pack" >&2
+    exit 2
+else
+    # The original S6 Pro bundle predates the pack marker.
+    if [ ! -x run.sh ] || [ ! -f run/rootfs/usr/bin/miniapp ] ||
+       [ ! -f run/rootfs/usr/lib/libvfb-armhf.so ] ||
+       [ ! -f run/rootfs/usr/lib/libcrash-armhf.so ]; then
+        echo 'S6 Pro 运行时不完整。请在 Linux 文件系统内解包，并指定包内的 vm 目录。' >&2
+        exit 2
+    fi
+    if ! command -v bwrap >/dev/null || [ ! -x /usr/bin/qemu-armhf ]; then
+        echo 'S6 Pro 运行时需要 bwrap 和 /usr/bin/qemu-armhf。' >&2
+        exit 2
+    fi
+fi
+exec sh ./run-amr.sh "$amr" "$@"
+"""
+    command = ["sh", "-c", launch, "miniapp", str(Path(runtime).expanduser().resolve())]
+    try:
+        return subprocess.call([*command, str(amr), pack, *launcher_args])
+    except OSError as exc:
+        print(f"dpctl: 无法启动 {pack} 小程序运行时：{exc}", file=sys.stderr)
+        return 1
+
+
 def cmd_up(args):
+    reuse = getattr(args, "reuse", False)
+    if reuse and (args.mode != "bwrap" or not args.amr):
+        print("dpctl: --reuse 需要 --mode bwrap --amr FILE。", file=sys.stderr)
+        return 2
+    if args.mode == "bwrap":
+        import bwrap_launch
+        if (args.runtime_dir or args.fresh or args.fast or args.dev or args.rescue
+                or args.pointer is not None or args.license is not None or not args.scan or not args.audio
+                or args.display not in ("vmgui", "none") or any((args.sn, args.uuid, args.model, args.sku))):
+            print("bwrap 模式支持 --pack、--amr、--headless 和 --display none。", file=sys.stderr)
+            return 2
+        try:
+            pack = packlib.pick_pack(args.pack or current_pack_name())
+            return bwrap_launch.launch(sys.modules[__name__], pack, args.headless or args.display == "none", amr=args.amr, reuse=reuse)
+        except (PackError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"dpctl: {exc}", file=sys.stderr)
+            return 2
+    if args.mode == "miniapp":
+        return cmd_up_miniapp(args)
+    if args.amr or args.runtime_dir:
+        print("dpctl: --amr 可用于 --mode bwrap 或 --mode miniapp；--runtime-dir 仅用于 --mode miniapp。", file=sys.stderr)
+        return 2
     if vm_running():
         # 双击 run-vm.cmd 的本意是「看这台笔」。已经在跑的时候只丢一句英文报错、然后关窗，
         # 人就以为坏了（2026-10-25 人报）。这里调实时画面（vmgui），不是截图轮询。
@@ -2635,6 +2737,12 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("up", help="start the VM (GUI + persistent state disk)")
+    p.add_argument("--mode", choices=["system", "miniapp", "bwrap"], default="system",
+                   help="system 启动整机（默认），bwrap 启动固件首页，miniapp 安装并打开指定小程序")
+    p.add_argument("--reuse", action="store_true", help="复用打开的同机型 bwrap 小程序会话")
+    p.add_argument("--amr", metavar="FILE", help="miniapp 或 bwrap 模式要启动的 .amr 文件")
+    p.add_argument("--runtime-dir", metavar="DIR",
+                   help="miniapp 模式的运行时目录")
     p.add_argument("--fresh", action="store_true", help="wipe the persistent state disk")
     p.add_argument("--fast", action="store_true",
                    help="从快速启动快照恢复（无声音；快照用 `dpctl fast save` 建）")

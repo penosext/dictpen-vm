@@ -77,3 +77,17 @@ extra       = ["patches/vm-keys.pl", "patches/vm-keys-apply", "patches/vm-keys.e
 [state]
 # a7pro 实测 /userdata 约 190 MiB + vendor 冗余约 340 MiB；本机同代，给 1 GiB 同款。
 size_mb = 1024
+
+[bwrap]
+amr_touch_fifo = true
+amr_battery = true
+amr_boot_notify = "/usr/bin/notify_APP_run_2nd.sh"
+entry = "/usr/bin/miniapp"
+arch = "arm"
+display = "drm"
+files = ["patches/libfalcon.so"]
+touch_paths = ["/dev/input/by-path/axs_ts"]
+env = { MOCK_THEME = "theme-y09p", LC_ALL = "zh_CN.utf8" }
+board_model = "Rockchip RV1106 for Y09P V10 Board"
+exec_helpers = true
+pcba_version = "Y09P_RV1106_V0"

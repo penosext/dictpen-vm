@@ -66,3 +66,16 @@ size_mb = 2048
 "images/x3s342-merged.img"    = { md5 = "12bb1b885162bd4470d6ff4c90a77b3b" }
 "images/x3s342-boot_a.img"    = { md5 = "a341047a41e3e52eff12a76ffc5cc8d3" }
 "images/x3s342-uresource.img" = { md5 = "e5cc77e890d98ea904e9c8f19d9b00c3" }
+
+[bwrap]
+entry = "/usr/bin/miniapp"
+arch = "aarch64"
+display = "wayland"
+# miniapp 通过嵌套 Weston 接收 wl_touch。
+amr_weston_touch = true
+files = []
+resource_mount = "/uresource"
+compositor_archives = ["../_shared/weston.tar", "../_shared/weston9.tar"]
+touch_paths = ["/dev/input/by-path/axs_ts"]
+board_model = "Rockchip RK3566 Youdao CHERRY Board"
+exec_helpers = true

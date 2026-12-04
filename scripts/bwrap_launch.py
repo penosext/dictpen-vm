@@ -1,0 +1,413 @@
+"""Portable x86-64 Linux host for optional Linux-user firmware runtimes."""
+from contextlib import contextmanager, ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import urllib.request
+
+
+CONSOLE_ENV = "DICTPEN_BWRAP_CONSOLE_PIPE"
+REUSE_PREFIX = "BWRAP_REUSE "
+FRAME_PREFIX = "BWRAP_FRAME "
+
+
+class ConsoleInput:
+    """控制台只通过管道发送触摸和退出。管道关闭也结束本次会话。"""
+
+    def __init__(self):
+        self.open_amr = None
+        self.closed = threading.Event()
+        self.channel = None
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            with os.fdopen(os.dup(sys.stdin.fileno()), "rb") as commands:
+                for line in commands:
+                    line = line.strip()
+                    if line == b"quit":
+                        break
+                    if self.open_amr and line.startswith(b"open "):
+                        self.open_amr(json.loads(line[5:]))
+                        continue
+                    channel = self.channel
+                    if channel and re.fullmatch(rb"touch [0-9]{1,5} [0-9]{1,5} [01]", line):
+                        channel.sendall(line + b"\n")
+        except OSError:
+            pass
+        finally:
+            self.closed.set()
+
+
+def prepare_image(cache, console=None):
+    image = cache / "debian.qcow2"
+    if image.is_file():
+        return image
+    url = "https://cloud.debian.org/images/cloud/bookworm/latest/"
+    filename = "debian-12-nocloud-amd64.qcow2"
+    with urllib.request.urlopen(url + "SHA512SUMS", timeout=60) as response:
+        sums = dict((name.lstrip("*"), digest) for digest, name in
+                    (line.split() for line in response.read().decode().splitlines() if line.strip()))
+    print("正在下载并校验 bwrap 的 Debian 运行环境…", flush=True)
+    with tempfile.NamedTemporaryFile(dir=cache, delete=False) as file:
+        tmp = Path(file.name)
+    try:
+        with urllib.request.urlopen(url + filename, timeout=120) as response, tmp.open("wb") as out:
+            while chunk := response.read(1024 * 1024):
+                if console and console.closed.is_set():
+                    return None
+                out.write(chunk)
+        with tmp.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha512").hexdigest() != sums[filename]:
+                raise ValueError("Debian 镜像 SHA512 校验失败")
+        tmp.replace(image)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return image
+
+
+def serial_console(channel, log):
+    buf = b""
+    logged_in = False
+    launched = False
+    while True:
+        try:
+            chunk = channel.recv(8192)
+        except ConnectionResetError:
+            return
+        if not chunk:
+            return
+        log.write(chunk)
+        buf = (buf + chunk)[-8192:]
+        if not logged_in and b"login:" in buf:
+            channel.sendall(b"root\n")
+            logged_in = True
+            buf = b""
+        if not launched and b":~#" in buf:
+            channel.sendall(b"mkdir -p /tmp/dictpen-launch && cd /tmp/dictpen-launch && "
+                             b"tar xf /dev/disk/by-id/virtio-pen-code && bash boot.sh; poweroff\n")
+            launched = True
+            buf = b""
+
+
+def frame_read(stream, size):
+    stream.seek(0)
+    sequence, = struct.unpack("<Q", stream.read(8))
+    if not sequence:
+        return None
+    stream.seek(512 + (sequence % 2) * size)
+    data = stream.read(size)
+    stream.seek(0)
+    return data if stream.read(8) == struct.pack("<Q", sequence) else None
+
+
+def amr_failure_detail(logpath):
+    # Debian 的关机日志排在固件异常后面，优先显示客机报错的位置。
+    with logpath.open("rb") as source:
+        source.seek(max(0, logpath.stat().st_size - 262144))
+        lines = source.read().decode(errors="replace").splitlines()
+    for index in range(len(lines) - 1, -1, -1):
+        if re.match(r"(?:[\w.]+(?:Error|Exception):|firmware exited:)", lines[index]):
+            return "\n".join(lines[max(0, index-10):index+1])
+    messages = [line for line in lines if "AMR:" in line]
+    return "\n".join((messages or lines)[-10:])
+
+
+def view(proc, stream, pack, channel):
+    import tkinter as tk
+    from PIL import Image, ImageTk
+    w, h = pack.xres, pack.yres
+    window = tk.Tk()
+    window.title(f"{pack.name} · bwrap")
+    label = tk.Label(window, borderwidth=0)
+    label.pack()
+    def refresh():
+        if proc.poll() is not None:
+            window.destroy()
+            return
+        data = frame_read(stream, w*h*4)
+        if data:
+            picture = Image.frombytes("RGBA", (w,h), data, "raw", "BGRA").convert("RGB")
+            label.photo = ImageTk.PhotoImage(picture)
+            label.configure(image=label.photo)
+        window.after(80, refresh)
+    def touch(event, down):
+        x = max(0, min(w-1, event.x))
+        y = max(0, min(h-1, event.y))
+        channel.sendall(f"touch {x} {y} {down}\n".encode())
+    label.bind("<ButtonPress-1>", lambda e: touch(e, 1))
+    label.bind("<ButtonRelease-1>", lambda e: touch(e, 0))
+    refresh()
+    window.mainloop()
+
+
+class ApplianceBusy(RuntimeError):
+    pass
+
+
+@contextmanager
+def appliance_lock(cache):
+    # 各机型共用可写辅助盘，等 QEMU 完整退出后才释放系统锁。
+    with (cache / "host.lock").open("a+b") as guard:
+        guard.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ApplianceBusy("bwrap 辅助盘正在使用，请等待当前会话退出") from exc
+        yield
+
+
+def launch(dp, pack, headless, amr=None, reuse=False):
+    if reuse and amr is None:
+        raise ValueError("--reuse 需要 --amr FILE")
+    if amr is not None:
+        amr = Path(amr).expanduser().resolve()
+        if not amr.is_file() or amr.suffix.lower() != ".amr":
+            raise ValueError("--amr 需要一个存在的 .amr 文件")
+    cfg = pack.data.get("bwrap", {})
+    if not cfg.get("entry"):
+        raise ValueError(f"{pack.name} 未声明 bwrap 启动适配")
+    state = Path(dp.state_img_for(pack.name))
+    if not Path(pack.rootfs).is_file() or not state.is_file():
+        raise ValueError("需要该机型的固件镜像与已完成整机首启的状态盘")
+    if dp.vm_running() and dp.current_pack_name() == pack.name:
+        raise ValueError("请先关闭正在写入该机型状态盘的整机")
+    qemu = dp._find_exe("DICTPEN_QEMU_X86", ["tools/msys2/ucrt64/bin/qemu-system-x86_64.exe"],
+                        ["qemu-system-x86_64"])
+    if not qemu or not dp.QEMU_IMG:
+        raise ValueError("需要 qemu-system-x86_64 和 qemu-img")
+    cache = Path(dp.VM) / "bwrap"
+    cache.mkdir(exist_ok=True)
+    console = ConsoleInput() if os.environ.get(CONSOLE_ENV) == "1" and not headless else None
+    record = cache / "reuse.json"
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(appliance_lock(cache))
+        except ApplianceBusy:
+            if not reuse or not record.is_file():
+                raise
+            from bwrap_reuse import submit
+            appid = submit(record, pack.name, amr)
+            print(f"已复用 {pack.name} 会话，appid={appid}", flush=True)
+            return 0
+        record.unlink(missing_ok=True)
+        temp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=cache)))
+        image = prepare_image(cache, console)
+        if console and console.closed.is_set():
+            return 0
+        system = cache / "host.qcow2"
+        if not system.exists():
+            candidate = temp / "host.qcow2"
+            subprocess.run([dp.QEMU_IMG, "create", "-f","qcow2","-F","qcow2","-b",str(image),str(candidate)], check=True)
+            try:
+                os.link(candidate,system)
+            except FileExistsError:
+                pass
+        if cfg.get("compositor_archives"):
+            info = subprocess.check_output([dp.QEMU_IMG, "info", "--output=json", str(system)])
+            if json.loads(info)["virtual-size"] < 8 * 1024**3:
+                subprocess.run([dp.QEMU_IMG, "resize", str(system), "8G"], check=True)
+        mounts = {src: pack.adapt["replace"][src] for src in cfg.get("files", [])}
+        mounts.update(cfg.get("bind", {}))
+        config = temp / "config.json"
+        settings = {
+            "entry": cfg["entry"], "width": pack.xres, "height": pack.yres,
+            "arch": cfg.get("arch", "arm"), "display": cfg.get("display", "fbdev"),
+            "exec_helpers": cfg.get("exec_helpers", False),
+            "board_model": cfg.get("board_model"), "pcba_version": cfg.get("pcba_version"), "env": cfg.get("env", {}),
+            "legacy_weston": bool(cfg.get("compositor_archives")),
+            "touch_paths": cfg.get("touch_paths", []), "preload": cfg.get("preload", []),
+            "mounts": list(mounts.values()),
+        }
+        if amr:
+            settings.update(amr="/vfb/app.amr", amr_touch_fifo=cfg.get("amr_touch_fifo", False), miniapp_cli=cfg.get("miniapp_cli", "/usr/bin/miniapp_cli"))
+            if cfg.get("amr_key_profile"):
+                settings["key_profile"] = cfg["amr_key_profile"]
+                settings["board_model"] = cfg["amr_board_model"]
+            if cfg.get("amr_fb_touch_path"):
+                settings["amr_fb_touch_path"] = cfg["amr_fb_touch_path"]
+            if cfg.get("amr_phase2_event"):
+                settings["amr_phase2_event"] = cfg["amr_phase2_event"]
+            if cfg.get("amr_preload"):
+                settings["preload"] = cfg["amr_preload"] + settings["preload"]
+            if cfg.get("amr_battery"):
+                settings["amr_battery"] = True
+            if cfg.get("amr_boot_notify"):
+                settings["amr_boot_notify"] = cfg["amr_boot_notify"]
+            if cfg.get("amr_home_ready_log"):
+                settings["amr_home_ready_log"] = cfg["amr_home_ready_log"]
+            if cfg.get("amr_weston_touch"):
+                settings["amr_weston_touch"] = True
+            if cfg.get("amr_env"):
+                settings["env"] = {**settings["env"], **cfg["amr_env"]}
+        network = "user,id=net"
+        if reuse:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            key = secrets.token_hex(32)
+            settings["reuse_key"] = key
+            network += f",hostfwd=tcp:127.0.0.1:{port}-:18423"
+        config.write_text(json.dumps(settings))
+        code = temp / "code.tar"
+        with tarfile.open(code, "w") as archive:
+            archive.add(config, arcname=config.name)
+            if reuse:
+                archive.add(Path(__file__).with_name("bwrap_reuse.py"), arcname="bwrap_reuse.py")
+            if amr:
+                archive.add(amr, arcname="app.amr")
+            if cfg.get("armhf_preload_source"):
+                archive.add(Path(pack.dir) / cfg["armhf_preload_source"], arcname="armhf-preload.c")
+            override = pack.adapt.get("cfg_overlay")
+            if override:
+                archive.add(Path(pack.dir) / override, arcname="cfg.overrides")
+            for rel in cfg.get("compositor_archives", []):
+                archive.add(Path(pack.dir) / rel, arcname=Path(rel).name)
+            for i, src in enumerate(mounts):
+                source = Path(pack.dir) / src
+                if source.suffix == ".sh":
+                    script = temp / f"script-{i}"
+                    script.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
+                    info = archive.gettarinfo(str(script), arcname=f"model/{i}")
+                    info.mode = 0o755
+                    with script.open("rb") as stream:
+                        archive.addfile(info, stream)
+                else:
+                    archive.add(source, arcname=f"model/{i}")
+            sources = ["boot.sh", "guest.py", "vfb.c", "kms.c", "touch_fifo.h"]
+            if settings.get("amr_weston_touch"):
+                sources.append("weston_touch.c")
+            for src in sources:
+                path = Path(__file__).with_name("bwrap") / src
+                # Git for Windows may check text files out with CRLF.
+                dest = temp / src
+                dest.write_bytes(path.read_bytes().replace(b"\r\n",b"\n"))
+                archive.add(dest,arcname=src)
+        frame = temp / "frame.raw"
+        with frame.open("wb") as f:
+            f.truncate(512 + pack.xres*pack.yres*8)
+        cmd = [qemu,"-machine","q35","-accel", "whpx" if os.name=="nt" else "kvm",
+               "-accel","tcg","-m","1100","-smp","2","-display","none","-monitor","none",
+               "-netdev",network,"-device","virtio-net-pci,netdev=net"]
+        disks = [
+            ("host",system,"qcow2",""),("rom",pack.rootfs,"raw",",readonly=on"),
+            ("state",state,"raw",",readonly=on"),("code",code,"raw",",readonly=on"),
+            ("frame",frame,"raw",",cache=writethrough")]
+        if cfg.get("resource_mount"):
+            resource, = pack.extra_images
+            disks.append(("resource", resource, "raw", ",readonly=on"))
+        for tag, path, fmt, mode in disks:
+            escaped = str(path).replace(",",",,")
+            cmd += ["-drive",f"file={escaped},format={fmt},if=none,id={tag}{mode}",
+                    "-device",f"virtio-blk-pci,drive={tag},serial=pen-{tag}"]
+        logpath = cache / f"{pack.name}-{time.time_ns()}.log"
+        print(f"正在启动 {pack.name} bwrap；日志 {logpath}", flush=True)
+        if console and console.closed.is_set():
+            return 0
+        with logpath.open("wb",buffering=0) as log, frame.open("rb",buffering=0) as frames:
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1",0))
+                listener.listen(1)
+                listener.settimeout(1)
+                cmd += ["-serial", f"tcp:127.0.0.1:{listener.getsockname()[1]}"]
+                # Windows 的 Ctrl+C 由启动器处理，让客机先收到 quit 并关机。
+                options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+                proc = subprocess.Popen(cmd, stdout=log, stderr=log, **options)
+                try:
+                    for _ in range(30):
+                        try:
+                            channel,_ = listener.accept()
+                            break
+                        except socket.timeout:
+                            if console and console.closed.is_set():
+                                if proc.poll() is None:
+                                    proc.terminate()
+                                proc.wait()
+                                return 0
+                            if proc.poll() is not None:
+                                raise RuntimeError(f"QEMU 启动失败，详见 {logpath}")
+                    else:
+                        raise RuntimeError("QEMU 串口连接超时")
+                except BaseException:
+                    if proc.poll() is None:
+                        proc.terminate()
+                    proc.wait()
+                    raise
+            reader = threading.Thread(target=serial_console,args=(channel,log),daemon=True)
+            reader.start()
+            try:
+                end = time.monotonic()+900
+                while not frame_read(frames,pack.xres*pack.yres*4):
+                    if console and console.closed.is_set():
+                        return 0
+                    if proc.poll() is not None or time.monotonic()>end:
+                        if amr:
+                            reader.join(timeout=1)
+                            print(amr_failure_detail(logpath), flush=True)
+                        raise RuntimeError(f"未取得固件画面，详见 {logpath}")
+                    time.sleep(.15)
+                print("bwrap 固件已出画",flush=True)
+                if reuse:
+                    pending = temp / "reuse.json"
+                    pending.write_text(json.dumps(dict(pack=pack.name, port=port, key=key)), encoding="utf8")
+                    pending.chmod(0o600)
+                    pending.replace(record)
+                    stack.callback(record.unlink, missing_ok=True)
+                    if console:
+                        def open_amr(path):
+                            from bwrap_reuse import submit
+                            try:
+                                appid = submit(record, pack.name, Path(path))
+                                result = f"已启动 appid={appid}"
+                            except (OSError, RuntimeError, ValueError) as exc:
+                                result = str(exc)
+                            print(REUSE_PREFIX + result, flush=True)
+                        console.open_amr = lambda path: threading.Thread(
+                            target=open_amr, args=(path,), daemon=True).start()
+                    print("同机型 AMR 会话已就绪", flush=True)
+                if console:
+                    console.channel = channel
+                    print(FRAME_PREFIX + temp.name, flush=True)
+                    while proc.poll() is None and not console.closed.wait(.1):
+                        pass
+                elif headless:
+                    while proc.poll() is None:
+                        time.sleep(.2)
+                else:
+                    view(proc,frames,pack,channel)
+            except KeyboardInterrupt:
+                print("正在关闭 bwrap 会话", flush=True)
+            finally:
+                if console:
+                    console.channel = None
+                if proc.poll() is None:
+                    try:
+                        channel.sendall(b"quit\n")
+                        proc.wait(timeout=20)
+                    except (OSError,subprocess.TimeoutExpired):
+                        proc.terminate()
+                        proc.wait()
+                reader.join(timeout=3)
+                channel.close()
+            if amr:
+                frames.seek(8)
+                if frames.read(1) == b"F":
+                    print(amr_failure_detail(logpath), flush=True)
+                    raise RuntimeError(f"小程序会话异常退出，详见 {logpath}")
+    return 0

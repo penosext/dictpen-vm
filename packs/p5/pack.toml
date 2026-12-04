@@ -85,3 +85,15 @@ extra       = ["../_shared/weston.tar", "../_shared/weston9.tar",
 [state]
 # rootfs 2 GiB、预置包走 /userdisk，给 2 GiB 状态盘（x3s342 同档）。
 size_mb = 2048
+
+[bwrap]
+entry = "/usr/bin/miniapp"
+arch = "aarch64"
+display = "wayland"
+# miniapp 通过嵌套 Weston 接收 wl_touch。
+amr_weston_touch = true
+files = ["patches/libyocr.so", "patches/libYoudaoStitch.so", "patches/libydhal_devices.so", "patches/librknnrt.so", "patches/librknnrt-oem.so", "patches/libyshake_class.so"]
+touch_paths = ["/dev/input/by-path/axs_ts"]
+compositor_archives = ["../_shared/weston.tar", "../_shared/weston9.tar"]
+board_model = "Rockchip RK3566 Youdao Almond Board"
+exec_helpers = true

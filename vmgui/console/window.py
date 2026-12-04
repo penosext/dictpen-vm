@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import posixpath
+import sys
 import threading
 import time
 from collections import deque
@@ -22,7 +23,7 @@ from typing import Optional
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget,
+                               QInputDialog, QLabel, QLineEdit, QListWidget,
                                QSlider,
                                QListWidgetItem,
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
@@ -41,6 +42,7 @@ from ..view import scaling
 from ..view.canvas import Canvas
 from . import harness
 from . import texts as T
+from .bwrap_view import BwrapView
 
 log = vlog.get("console")
 
@@ -452,6 +454,7 @@ class UiBridge(QObject):
     shot = Signal(str, bool, str)
     decision = Signal(object)
     dpctl = Signal(str, int, str)
+    miniapp_started = Signal(int, str)
     shell = Signal(str, int, str)
     file_op = Signal(str, int, str)
     space = Signal(int, str)
@@ -492,6 +495,8 @@ class ConsoleWindow(QMainWindow):
         self._sess_state = ""
         self._busy = False
         self._readonly = False
+        self._bwrap_view = None
+        self._close_after_bwrap = False
         # 画面是"字盒居中"的（x7 的 960×266 塞进 960×541 的画布，上下各一大条黑边）。
         # 画布上任何一点都会被 `screen_to_guest` **钳到画面边缘**再发出去 —— 于是点黑边等于
         # 在画面最上/最下一行上点了一下，人看到的就是"点在画面外，客机却动了，还动错地方"。
@@ -529,6 +534,7 @@ class ConsoleWindow(QMainWindow):
         self.bridge.shot.connect(self._on_shot)
         self.bridge.decision.connect(self._on_decision)
         self.bridge.dpctl.connect(self._on_dpctl)
+        self.bridge.miniapp_started.connect(self._on_miniapp_started)
         self.bridge.shell.connect(self._on_shell)
         self.bridge.file_op.connect(self._on_file_op)
         self.bridge.space.connect(self._on_space)
@@ -580,7 +586,9 @@ class ConsoleWindow(QMainWindow):
         lay.setSpacing(0)
         lay.addWidget(self.stack, 1)
         lay.addWidget(self.drawer, 0)
-        self.setCentralWidget(central)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(central)
+        self.setCentralWidget(self.pages)
 
     def _set_title(self) -> None:
         """`39` §2 #4：标题里不出现内部词（"设备视图"是 `view` 的名字），只写包名。"""
@@ -628,6 +636,10 @@ class ConsoleWindow(QMainWindow):
         self.addToolBar(tb)
         self.toolbar = tb                       # 算可用区要它的高度
         self.act_start = self._tb_action(tb, T.TB_START_BTN, self._start_clicked)
+        self.act_bwrap = self._tb_action(tb, T.TB_BWRAP_BTN, self._start_bwrap)
+        self.act_miniapp = self._tb_action(tb, T.TB_MINIAPP_BTN, self._start_miniapp_clicked)
+        self.act_miniapp_reuse = self._tb_action(
+            tb, T.TB_MINIAPP_REUSE_BTN, lambda: self._start_bwrap(choose_amr=True, reuse=True))
         self.act_fast = self._tb_action(tb, T.TB_FAST_BTN, self._fast_start_clicked)
         self.act_fast.setToolTip(T.TIP_FAST_TIP)
         self.act_fast_save = self._tb_action(tb, T.TB_FAST_SAVE_BTN, self._fast_save_clicked)
@@ -2194,6 +2206,96 @@ class ConsoleWindow(QMainWindow):
         rc, out = harness.start_vm(pack, scan=scan)
         self.bridge.dpctl.emit(T.STATUS_ACTION_START_LOG, rc, out)
 
+    def _start_bwrap(self, *, choose_amr=False, reuse=False) -> None:
+        packs = harness.bwrap_pack_names()
+        if not packs:
+            self._note(T.STATUS_BWRAP_EMPTY_LOG)
+            return
+        current = packs.index(self.pack) if self.pack in packs else 0
+        title = T.TB_MINIAPP_BTN if choose_amr else T.TB_BWRAP_BTN
+        label = T.DLG_BWRAP_AMR_PACK_LABEL if choose_amr else T.DLG_MINIAPP_PACK_LABEL
+        pack, accepted = QInputDialog.getItem(self, title, label, packs, current, False)
+        if not accepted:
+            return
+        amr = self._choose_amr() if choose_amr else None
+        if choose_amr and not amr:
+            return
+        self._bwrap_view = BwrapView(pack, amr, reuse=reuse)
+        self._bwrap_view.finished.connect(self._on_bwrap_finished)
+        self.pages.addWidget(self._bwrap_view)
+        self.pages.setCurrentWidget(self._bwrap_view)
+        self.toolbar.hide()
+        self.statusBar().hide()
+        self.setWindowTitle(self._bwrap_view.caption.text())
+        self._bwrap_view.start()
+
+    def _on_bwrap_finished(self, rc: int, out: str) -> None:
+        view = self._bwrap_view
+        self._bwrap_view = None
+        self.pages.setCurrentIndex(0)
+        self.pages.removeWidget(view)
+        view.deleteLater()
+        self.toolbar.show()
+        self.statusBar().show()
+        self._set_title()
+        self._log_append(out.strip()[-2000:])
+        self._note(T.STATUS_BWRAP_FAILED_LOG if rc else T.STATUS_BWRAP_CLOSED_LOG)
+        if self._close_after_bwrap:
+            self.close()
+        elif rc:
+            QMessageBox.warning(self, T.TB_BWRAP_BTN, out.strip()[-2000:])
+
+    def _choose_amr(self):
+        return QFileDialog.getOpenFileName(
+            self, T.DLG_MINIAPP_FILE_TITLE, "", T.DLG_MINIAPP_FILE_FILTER_LABEL)[0]
+
+    def _start_miniapp_clicked(self) -> None:
+        modes = [T.DLG_MINIAPP_BUILTIN_LABEL, T.DLG_MINIAPP_EXTERNAL_LABEL, T.DLG_MINIAPP_REUSE_LABEL]
+        mode, accepted = QInputDialog.getItem(self, T.TB_MINIAPP_BTN, T.DLG_MINIAPP_MODE_LABEL,
+                                              modes, int(sys.platform.startswith("linux")), False)
+        if not accepted:
+            return
+        if mode in (T.DLG_MINIAPP_BUILTIN_LABEL, T.DLG_MINIAPP_REUSE_LABEL):
+            self._start_bwrap(choose_amr=True, reuse=mode == T.DLG_MINIAPP_REUSE_LABEL)
+            return
+        if not sys.platform.startswith("linux"):
+            QMessageBox.information(self, T.TB_MINIAPP_BTN, T.DLG_MINIAPP_LINUX_BODY)
+            return
+        packs = harness.miniapp_pack_names()
+        if not packs:
+            self._note(T.STATUS_NO_PACKS_LOG)
+            return
+        current = packs.index(self.pack) if self.pack in packs else 0
+        pack, accepted = QInputDialog.getItem(
+            self, T.TB_MINIAPP_BTN, T.DLG_MINIAPP_PACK_LABEL, packs, current, False)
+        if not accepted:
+            return
+        runtime = harness.miniapp_runtime_dir(pack)
+        if not runtime:
+            runtime = QFileDialog.getExistingDirectory(self, T.DLG_MINIAPP_RUNTIME_TITLE)
+        if not runtime:
+            return
+        amr = self._choose_amr()
+        if not amr:
+            return
+        self.act_miniapp.setEnabled(False)
+        self._note(T.STATUS_MINIAPP_STARTING_LOG)
+        args = ["up", "--mode", "miniapp", "--pack", pack,
+                "--runtime-dir", runtime, "--amr", amr]
+        threading.Thread(target=self._start_miniapp_worker, args=(args,), daemon=True).start()
+
+    def _start_miniapp_worker(self, args: list[str]) -> None:
+        self.bridge.miniapp_started.emit(*harness.run_dpctl(args, timeout=450))
+
+    def _on_miniapp_started(self, rc: int, out: str) -> None:
+        self.act_miniapp.setEnabled(True)
+        self._log_append(f"$ {T.TB_MINIAPP_BTN}  (rc={rc})\n{out.strip()[-2000:]}")
+        if rc != 0:
+            self._note(T.STATUS_MINIAPP_FAILED_LOG)
+            QMessageBox.warning(self, T.TB_MINIAPP_BTN, out.strip()[-2000:] or T.STATUS_MINIAPP_FAILED_LOG)
+            return
+        self._note(T.STATUS_MINIAPP_STARTED_LOG)
+
     def _fast_start_clicked(self) -> None:
         pack = self.pack
         if not pack:
@@ -2813,6 +2915,9 @@ class ConsoleWindow(QMainWindow):
         if self.isFullScreen() and event.key() == Qt.Key_Escape:
             self._toggle_fullscreen()                     # 全屏下 Esc 退出（不然只能再按 F11）
             return
+        if self._bwrap_view:
+            super().keyPressEvent(event)
+            return
         if event.key() == Qt.Key_Tab:
             self.act_drawer.toggle()
             return
@@ -2836,6 +2941,9 @@ class ConsoleWindow(QMainWindow):
             self.showFullScreen()
 
     def keyReleaseEvent(self, event) -> None:            # noqa: N802
+        if self._bwrap_view:
+            super().keyReleaseEvent(event)
+            return
         if event.key() == Qt.Key_F11:
             return                       # 按下被我们拿去切全屏了，抬起也不能发给笔（否则笔收到孤立的 key-up）
         code = self.keymap.code_for(event.key(), event.text())
@@ -2845,6 +2953,11 @@ class ConsoleWindow(QMainWindow):
             super().keyReleaseEvent(event)
 
     def closeEvent(self, event) -> None:                 # noqa: N802
+        if self._bwrap_view:
+            self._close_after_bwrap = True
+            self._bwrap_view.stop()
+            event.ignore()
+            return
         self.session.stop()
         harness.release_console_pid()
         super().closeEvent(event)

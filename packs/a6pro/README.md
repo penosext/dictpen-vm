@@ -108,3 +108,21 @@ a6pro 连续 7 分钟 `wpa_state=COMPLETED`、AP station 在，应用 `connect=1
 SoundPlayer 报 ALSA `Invalid value for card`。补第二块 `usb-audio` 后
 `dpctl audio-check` 通过（端点峰值约 34.5%~34.9%）。SoundPlayer 由厂商 init
 自启，本包不需要额外脚本。随身听的 USB 上传目录是 `/userdisk/Music/`（大写 M）。
+
+## bwrap 小程序安装阻塞（2026-12-01）
+
+首页可出画，`/vfb` 可写，固件的 `/usr/bin/miniapp_cli memoryApp` 返回 `Error connect`，退出码却为 0。strace 实测连接 `/var/run/miniapp-dbg.socket` 返回 ENOENT。宿主读取的 cfg.json 中 debugger.enable 已为 true。二阶段初始化等待 /tmp/SecondaryStartupFlag 后才启动调试服务；本次日志记录 initSecondaryStartupSignal license verify failed。单加 --debug 未解决。仍需用同一状态盘对照整机 memoryApp，确定二阶段初始化差异。实验日志为 vm/bwrap/a6pro-1796177948739451300.log 和 vm/bwrap/a6pro-1796178185920036100.log。
+
+### 同一状态盘的 Phase 2 对照（2026-12-02）
+
+使用现有 `vm/state-a6pro.img` 先启动整机，正常关机后，由 bwrap 只读挂载同一文件。整机的 `miniapp_cli memoryApp` 返回了两个应用的组件内存统计；当时 `/tmp/SecondaryStartupFlag` 和 `/var/run/miniapp-dbg.socket` 均存在。bwrap 固件出画后轮询 120 秒，两个路径均未出现；`memoryApp` 输出 `Error connect`，系统调用返回 ENOENT，CLI 退出码仍为 0。日志再次记录二阶段授权校验失败。具体的运行环境差异仍待定位。本次停在连通性检查，未安装播放器。
+
+记录位于 `vm/bwrap/a6pro-system-phase2-memory.log`、`vm/bwrap/a6pro-system-phase2-config.log` 和 `vm/bwrap/a6pro-1796221073167243000.log`。
+
+同一状态盘上的两次 bwrap 复测中，首页出画时 `ubusd`、两个 D-Bus 进程和 `sysconfig-manager` 均在运行，ubus、系统总线和会话总线的套接字均已出现。在原配置下，`/bin/busybox echo helper-ok` 单独运行或仅预加载 KMS 库时返回 0，继承 miniapp 的完整预加载列表时因缺少 `_Znwj`（C++ `operator new`）返回 255。在临时运行环境中额外预加载固件自带的 `libstdc++.so.6` 后，同一命令返回 0。两次都在出画后等待了 120 秒，二阶段标志和调试套接字均未出现，`memoryApp` 均输出 `Error connect`。补齐这个依赖仍不足以恢复服务，机型配置保持原值。对照日志分别为 `vm/bwrap/a6pro-1796254253487779700.log` 和 `vm/bwrap/a6pro-1796254402729392800.log`，可搜索 `A6CHECK`。
+
+## bwrap 二阶段与原装播放器复验
+
+A6 Pro 的 mountall 脚本内联发送 ubus 的 `system_boot_phase2.status` 并创建 `/tmp/SecondaryStartupFlag`。快速启动等待 MiniappCreateFinishFlag 内容为 Finish 后执行这两步，同时为固件及其派生的 BusyBox 加载固件的 libstdc++.so.6。使用同一状态盘复验，memoryApp 返回 182 个组件，原装播放器（8001650599023931）安装与启动均返回 0，点击（29，140）从字幕页进入“播放设置”。日志在 vm/bwrap/a6pro-1796360224835928500.log。
+
+直接使用仓库 amrs/8001650599023931.amr 复验，130.0 秒出画，点击同一菜单进入播放设置。日志在 vm/bwrap/a6pro-1796360715844685700.log。

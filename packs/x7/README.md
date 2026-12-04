@@ -260,3 +260,9 @@ global.verifyLicense  false redo verify
 **排查工具（未进包）**：`vm/_x7_hal/` 保留了 HAL 库与音频配置副本；
 用 aarch64 `LD_PRELOAD` 包住 `snd_pcm_open` 抓到实际设备名就是
 `tc_digital`（日志 `vm/_x7_hal/sndlog/`）。
+
+## bwrap 内置 AMR 的按键设备与二阶段启动
+
+通过 GDB 观察到 Home 键监听线程在 libydhal_devices.so 内收到 SIGSEGV，上层为 monitorHomeKeyThreadFunc。带 AMR 的会话使用固件提供的 RK3562_Orange_V0 按键配置，将 adc-keys、rk805-pwrkey、led_control 及固件打开的 fake-keys 暴露为具名 evdev 设备。只补设备后，进程持续运行，但 memoryApp 仍返回 Error connect。等待首阶段 Finish，再按 mountall 脚本发送二阶段通知并创建标志文件后，memoryApp 返回两个应用、42 个组件。
+
+用 X7 固件预装的“设置”2.8.10（appid 8080272425914438）验证，安装和启动均返回 0，91.7 秒收到首帧。点击（650，141）进入音量滑块页。调试栈在 vm/bwrap/x7-1796360898570913300.log，验收日志在 vm/bwrap/x7-1796377973697449000.log。
