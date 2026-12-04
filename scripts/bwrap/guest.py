@@ -235,6 +235,17 @@ try:
             time.sleep(.05)
         args = ["--backend=x11-backend.so", "--use-pixman", "--shell=kiosk-shell.so",
                 "--socket=wayland-0", f"--width={w}", f"--height={h}", "--no-config"]
+        def start_weston(command, env):
+            global weston_input
+            if cfg.get("amr_weston_touch") and command[0] == "weston":
+                weston_input, peer = socket.socketpair(type=socket.SOCK_DGRAM)
+                with peer:
+                    env["DICTPEN_TOUCH_FD"] = str(peer.fileno())
+                    command.append("--modules=" + os.environ["DICTPEN_WESTON_TOUCH"])
+                    children.append(subprocess.Popen(command, env=env, pass_fds=(peer.fileno(),)))
+            else:
+                children.append(subprocess.Popen(command, env=env))
+
         if cfg.get("legacy_weston"):
             guest_lib = "/usr/lib/aarch64-linux-gnu"
             weston9 = "/userdata/debweston9"
@@ -242,16 +253,7 @@ try:
             parent_args = ["--socket=parent" if arg == "--socket=wayland-0" else arg for arg in args]
             (runtime / "parent").unlink(missing_ok=True)
             env = dict(os.environ, DISPLAY=":9", XDG_RUNTIME_DIR=str(runtime))
-            if cfg.get("amr_weston_touch"):
-                # 由父合成器选定触摸焦点，嵌套的 Weston 再换算到固件窗口坐标。
-                weston_input, peer = socket.socketpair(type=socket.SOCK_DGRAM)
-                with peer:
-                    env["DICTPEN_TOUCH_FD"] = str(peer.fileno())
-                    parent_args.append("--modules=" + os.environ["DICTPEN_WESTON_TOUCH"])
-                    children.append(subprocess.Popen(["weston"] + parent_args, env=env,
-                                                     pass_fds=(peer.fileno(),)))
-            else:
-                children.append(subprocess.Popen(["weston"] + parent_args, env=env))
+            start_weston(["weston"] + parent_args, env)
             for _ in range(100):
                 if (runtime / "parent").is_socket():
                     break
@@ -270,8 +272,7 @@ try:
                     weston9 + "/usr/bin/weston"]
         else:
             cmd = ["weston"]
-        children.append(subprocess.Popen(cmd + args, env=dict(os.environ, DISPLAY=":9",
-                                                               XDG_RUNTIME_DIR=str(runtime))))
+        start_weston(cmd + args, dict(os.environ, DISPLAY=":9", XDG_RUNTIME_DIR=str(runtime)))
         for _ in range(100):
             if (runtime / "wayland-0").is_socket():
                 break
