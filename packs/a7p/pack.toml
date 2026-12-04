@@ -79,6 +79,7 @@ extra       = ["patches/vm-keys.pl", "patches/vm-keys-apply", "patches/vm-keys.e
 size_mb = 1024
 
 [bwrap]
+amr_boot_notify = "/usr/bin/notify_APP_run_2nd.sh"
 entry = "/usr/bin/miniapp"
 arch = "arm"
 display = "drm"
