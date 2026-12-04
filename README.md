@@ -59,7 +59,7 @@ python scripts/dpctl.py up --mode bwrap --pack s6pro --amr packs/s6pro/patches/p
 
 也可以打开控制台，点「启动小程序」→「bwrap 内置」→ 选择机型和本地 `.amr` 文件。启动器等待固件调试套接字就绪，再通过 `miniapp_cli` 安装并打开小程序。A7 Pro 还会等待桌面完成最后一次启动跳转。安装仅在本次会话有效。日志 `vm/bwrap/<机型>-<时间戳>.log` 记录 appid 和启动结果，启动失败时控制台会显示客机报错或近期日志。
 
-**同机型连续启动**。控制台选择「启动小程序」→「bwrap 内置（复用会话）」。第一款小程序出画后，点「打开另一个小程序」即可在同一窗口换包，点「结束会话」释放辅助机。命令行也可以在第一个窗口保持打开时，从另一个终端再次执行带 `--reuse` 的命令：
+**同机型连续启动**。点击控制台工具栏的「小程序连开」，选择机型和 AMR。也可从「启动小程序」→「bwrap 内置（复用会话）」进入。第一款小程序出画后，点「打开另一个小程序」即可在同一窗口换包，点「结束会话」释放辅助机。命令行也可以在第一个窗口保持打开时，从另一个终端再次执行带 `--reuse` 的命令：
 
 ```powershell
 python scripts/dpctl.py up --mode bwrap --pack s6pro --reuse --amr packs/s6pro/patches/presetpkgs/8080272425914438.amr

@@ -638,6 +638,8 @@ class ConsoleWindow(QMainWindow):
         self.act_start = self._tb_action(tb, T.TB_START_BTN, self._start_clicked)
         self.act_bwrap = self._tb_action(tb, T.TB_BWRAP_BTN, self._start_bwrap)
         self.act_miniapp = self._tb_action(tb, T.TB_MINIAPP_BTN, self._start_miniapp_clicked)
+        self.act_miniapp_reuse = self._tb_action(
+            tb, T.TB_MINIAPP_REUSE_BTN, lambda: self._start_bwrap(choose_amr=True, reuse=True))
         self.act_fast = self._tb_action(tb, T.TB_FAST_BTN, self._fast_start_clicked)
         self.act_fast.setToolTip(T.TIP_FAST_TIP)
         self.act_fast_save = self._tb_action(tb, T.TB_FAST_SAVE_BTN, self._fast_save_clicked)

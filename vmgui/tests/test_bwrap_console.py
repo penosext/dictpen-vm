@@ -68,6 +68,18 @@ class TestBwrapConsole(unittest.TestCase):
         self.assertIs(self.win.pages.currentWidget(), view)
         view.finished.emit(0, "")
 
+    def test_toolbar_opens_reusable_session_directly(self):
+        with patch.object(BwrapView, "start"), patch.object(QInputDialog, "getItem",
+                return_value=("s6pro", True)) as picker, patch.object(QFileDialog, "getOpenFileName",
+                return_value=("/first.amr", "")):
+            self.win.act_miniapp_reuse.trigger()
+        picker.assert_called_once()
+        view = self.win._bwrap_view
+        self.assertIn("--reuse", view.argv)
+        self.assertIn("/first.amr", view.argv)
+        self.assertIs(self.win.pages.currentWidget(), view)
+        view.finished.emit(0, "")
+
     def test_external_directory_keeps_linux_command(self):
         picks = [(T.DLG_MINIAPP_EXTERNAL_LABEL, True), ("s6pro", True)]
         with patch.object(sys, "platform", "linux"), patch.object(QInputDialog, "getItem", side_effect=picks), \
