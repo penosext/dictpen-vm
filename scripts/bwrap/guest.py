@@ -21,6 +21,21 @@ base = ["bwrap", "--die-with-parent", "--bind", str(root), "/", "--dev", "/dev",
         "--bind", str(Path("disk").resolve()), "/dev/disk",
         "--ro-bind", "/usr/bin/qemu-" + cfg.get("arch", "arm"), "/host-qemu",
         "--ro-bind", "/lib/x86_64-linux-gnu", "/host-lib"]
+if cfg.get("amr_battery"):
+    # 与整机 S00battery 的电源属性一致，供固件启动时判断电量。
+    supply = Path("power_supply").resolve()
+    devices = {
+        "battery": {"capacity": "80", "voltage_now": "4200000", "current_now": "500000",
+                    "status": "Discharging", "health": "Good", "temp": "340"},
+        "ac": {"online": "0"}, "usb": {"online": "0"},
+        "charger": {"online": "0", "status": "Discharging"},
+    }
+    for device, attributes in devices.items():
+        directory = supply / device
+        directory.mkdir(parents=True, exist_ok=True)
+        for name, value in attributes.items():
+            (directory / name).write_text(value + "\n")
+    base += ["--ro-bind", str(supply), "/sys/class/power_supply"]
 overrides = Path("cfg.overrides")
 panel = "/etc/miniapp/resources/cfg.json"
 if overrides.is_file() and (root / panel[1:]).is_file():

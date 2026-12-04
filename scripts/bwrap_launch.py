@@ -214,6 +214,8 @@ def launch(dp, pack, headless, amr=None):
         }
         if amr:
             settings.update(amr="/vfb/app.amr", amr_touch_fifo=cfg.get("amr_touch_fifo", False), miniapp_cli=cfg.get("miniapp_cli", "/usr/bin/miniapp_cli"))
+            if cfg.get("amr_battery"):
+                settings["amr_battery"] = True
             if cfg.get("amr_boot_notify"):
                 settings["amr_boot_notify"] = cfg["amr_boot_notify"]
             if cfg.get("amr_home_ready_log"):
