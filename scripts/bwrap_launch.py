@@ -214,6 +214,9 @@ def launch(dp, pack, headless, amr=None):
         }
         if amr:
             settings.update(amr="/vfb/app.amr", amr_touch_fifo=cfg.get("amr_touch_fifo", False), miniapp_cli=cfg.get("miniapp_cli", "/usr/bin/miniapp_cli"))
+            if cfg.get("amr_key_profile"):
+                settings["key_profile"] = cfg["amr_key_profile"]
+                settings["board_model"] = cfg["amr_board_model"]
             if cfg.get("amr_fb_touch_path"):
                 settings["amr_fb_touch_path"] = cfg["amr_fb_touch_path"]
             if cfg.get("amr_phase2_event"):

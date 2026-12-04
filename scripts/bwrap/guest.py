@@ -148,7 +148,36 @@ if cfg.get("touch_paths") and not (cfg.get("amr_touch_fifo") or cfg.get("amr_wes
 # select(). Supply real evdev descriptors even when no key is pressed.
 key_fd = None
 key_config = root / "usr/configs/hal_key_config.json"
-if cfg.get("exec_helpers") and key_config.is_file():
+if cfg.get("key_profile"):
+    # Orange 的按键 HAL 枚举 event 节点并查询内核设备名。
+    profile = json.loads(key_config.read_text())[cfg["key_profile"]]
+    key_devices = {}
+    for field, name in profile.items():
+        if field.endswith("_key_id"):
+            key_devices.setdefault(name, []).append(int(profile[field[:-2] + "code"]))
+    key_devices["fake-keys"] = []
+    key_fds = []
+    for index, (name, codes) in enumerate(key_devices.items()):
+        fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        key_fds.append(fd)
+        fcntl.ioctl(fd, 0x40045564, 1)
+        for code in codes or [102]:
+            fcntl.ioctl(fd, 0x40045565, code)
+        os.write(fd, struct.pack("80s4Hi256i", name.encode(), 3, 1, 2, 1, 0, *([0]*256)))
+        fcntl.ioctl(fd, 0x5501)
+        for _ in range(60):
+            nodes = [p for p in Path("/sys/class/input").glob("event*")
+                     if (p/"device/name").read_text().strip() == name and Path("/dev/input", p.name).exists()]
+            if nodes:
+                break
+            time.sleep(.05)
+        if not nodes:
+            raise RuntimeError(f"AMR: 找不到按键设备 {name}")
+        node = "/dev/input/" + nodes[0].name
+        pos = base.index("--chdir")
+        base[pos:pos] = ["--dev-bind", node, f"/dev/input/event{index}",
+                         "--dev-bind", node, "/dev/input/by-path/" + name]
+elif cfg.get("exec_helpers") and key_config.is_file():
     values = key_config.read_text(errors="replace")
     names = set(re.findall(r'"[^"]*key_id"\s*:\s*"(?:/dev/input/by-path/)?([A-Za-z0-9_.-]+-event(?:-kbd)?)"', values))
     if names:
