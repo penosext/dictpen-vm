@@ -1485,7 +1485,7 @@ def cmd_up(args):
     if args.mode == "miniapp":
         return cmd_up_miniapp(args)
     if args.amr or args.runtime_dir:
-        print("dpctl: --amr 和 --runtime-dir 需要 --mode miniapp。", file=sys.stderr)
+        print("dpctl: --amr 可用于 --mode bwrap 或 --mode miniapp；--runtime-dir 仅用于 --mode miniapp。", file=sys.stderr)
         return 2
     if vm_running():
         # 双击 run-vm.cmd 的本意是「看这台笔」。已经在跑的时候只丢一句英文报错、然后关窗，
