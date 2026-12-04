@@ -120,3 +120,9 @@ SoundPlayer 报 ALSA `Invalid value for card`。补第二块 `usb-audio` 后
 记录位于 `vm/bwrap/a6pro-system-phase2-memory.log`、`vm/bwrap/a6pro-system-phase2-config.log` 和 `vm/bwrap/a6pro-1796221073167243000.log`。
 
 同一状态盘上的两次 bwrap 复测中，首页出画时 `ubusd`、两个 D-Bus 进程和 `sysconfig-manager` 均在运行，ubus、系统总线和会话总线的套接字均已出现。在原配置下，`/bin/busybox echo helper-ok` 单独运行或仅预加载 KMS 库时返回 0，继承 miniapp 的完整预加载列表时因缺少 `_Znwj`（C++ `operator new`）返回 255。在临时运行环境中额外预加载固件自带的 `libstdc++.so.6` 后，同一命令返回 0。两次都在出画后等待了 120 秒，二阶段标志和调试套接字均未出现，`memoryApp` 均输出 `Error connect`。补齐这个依赖仍不足以恢复服务，机型配置保持原值。对照日志分别为 `vm/bwrap/a6pro-1796254253487779700.log` 和 `vm/bwrap/a6pro-1796254402729392800.log`，可搜索 `A6CHECK`。
+
+## bwrap 二阶段与原装播放器复验
+
+A6 Pro 的 mountall 脚本内联发送 ubus 的 `system_boot_phase2.status` 并创建 `/tmp/SecondaryStartupFlag`。快速启动等待 MiniappCreateFinishFlag 内容为 Finish 后执行这两步，同时为固件及其派生的 BusyBox 加载固件的 libstdc++.so.6。使用同一状态盘复验，memoryApp 返回 182 个组件，原装播放器（8001650599023931）安装与启动均返回 0，点击（29，140）从字幕页进入“播放设置”。日志在 vm/bwrap/a6pro-1796360224835928500.log。
+
+直接使用仓库 amrs/8001650599023931.amr 复验，130.0 秒出画，点击同一菜单进入播放设置。日志在 vm/bwrap/a6pro-1796360715844685700.log。

@@ -66,6 +66,13 @@ if display == "fbdev":
     base += ["--ro-bind", os.environ["DICTPEN_VFB_SHIM"], "/usr/lib/libvfb-armhf.so"]
     preload.insert(0, "/usr/lib/libvfb-armhf.so")
     environment.update(VFB_W=str(w), VFB_H=str(h), VFB_BPP="32")
+    if cfg.get("amr_fb_touch_path"):
+        # vm-tp 与机型原装输入节点共用同一个触摸事件流。
+        fifo = str(Path("input/by-path/axs_ts").resolve())
+        for target in cfg["touch_paths"]:
+            if target != "/dev/input/by-path/axs_ts":
+                base += ["--bind", fifo, target]
+        environment["VM_TOUCH_FIFO"] = cfg["amr_fb_touch_path"]
 elif display == "drm":
     stride = (size + 4095) & ~4095
     backing = root / "vfb/card"
@@ -181,6 +188,18 @@ def wait_for_bus(path):
             if probe.connect_ex(str(endpoint)) == 0:
                 return
         time.sleep(min(.05, remaining))
+
+
+def send_phase2_event():
+    # 此机型的 mountall 启动分支直接发事件并创建标志文件。
+    ubus = next((name for name in ("/bin/ubus", "/sbin/ubus", "/usr/bin/ubus", "/usr/sbin/ubus")
+                 if (root / name[1:]).is_file()), None)
+    if not ubus:
+        raise RuntimeError("AMR: 固件缺少二阶段通知命令 ubus")
+    subprocess.run(base + [ubus, "send", "system_boot_phase2.status", '{"status":"0"}'],
+                   check=True, timeout=20, stdin=subprocess.DEVNULL)
+    (root / "tmp/SecondaryStartupFlag").touch()
+    print("AMR: 已发送固件二阶段启动通知", flush=True)
 
 
 def start_amr():
@@ -321,6 +340,10 @@ try:
             wait_for_bus(bus)
         else:
             time.sleep(1)
+    phase2_event = cfg.get("amr_phase2_event")
+    if phase2_event == "startup":
+        send_phase2_event()
+        phase2_event = None
     prev = [None,None]
     shown = 0
     seq = 0
@@ -352,7 +375,7 @@ try:
                 if header[12] == w * 4:
                     data = xwd[start:start + size]
             if not seq and time.monotonic() >= deadline:
-                if boot_notify:
+                if boot_notify or phase2_event:
                     raise RuntimeError("AMR: 等待固件首阶段 MiniappCreateFinishFlag 超时")
                 if amr_pending and debug_socket.is_socket() and home_marker and not home_ready.is_set():
                     raise RuntimeError("AMR: 调试服务已就绪，等待桌面完成启动跳转超时")
@@ -360,7 +383,11 @@ try:
                     raise RuntimeError("AMR: 等待 miniapp-dbg.socket 超时")
                 raise RuntimeError("no firmware frame in 90 seconds")
             pages = [data[:size], data[size:size*2]]
-            if boot_notify and first_stage.is_file() and first_stage.read_bytes().strip() == b"Finish":
+            first_stage_ready = (boot_notify or phase2_event) and first_stage.is_file() and first_stage.read_bytes().strip() == b"Finish"
+            if phase2_event and first_stage_ready:
+                send_phase2_event()
+                phase2_event = None
+            if boot_notify and first_stage_ready:
                 # 模拟 S21mountall 的调用顺序，由固件脚本发 ubus 通知并标记二阶段就绪。
                 print(f"AMR: 首阶段就绪，执行 {boot_notify}", flush=True)
                 try:
@@ -371,7 +398,7 @@ try:
                 if notify.returncode:
                     raise RuntimeError(f"AMR: 二阶段通知失败 rc={notify.returncode} {boot_notify}")
                 boot_notify = None
-            if amr_pending and not boot_notify and debug_socket.is_socket() and (not home_marker or home_ready.is_set()):
+            if amr_pending and not boot_notify and not phase2_event and debug_socket.is_socket() and (not home_marker or home_ready.is_set()):
                 if home_marker:
                     print("AMR: 桌面启动跳转完成", flush=True)
                 start_amr()

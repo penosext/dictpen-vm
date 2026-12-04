@@ -38,7 +38,7 @@ if python3 -c 'import json,sys; c=json.load(open("config.json")); sys.exit(not (
     systemctl restart systemd-binfmt
     test -f "/proc/sys/fs/binfmt_misc/qemu-$arch"
 fi
-key=$(sha256sum vfb.c | cut -d' ' -f1)
+key=$(cat vfb.c touch_fifo.h | sha256sum | cut -d' ' -f1)
 shim=/var/cache/dictpen-vfb-$key.so
 if [ ! -s "$shim" ]; then
     arm-linux-gnueabihf-gcc -shared -fPIC -O2 vfb.c -o "$shim.tmp"
@@ -129,7 +129,7 @@ if python3 -c 'import json,sys; sys.exit(json.load(open("config.json")).get("dis
         apt-get update -qq
         apt-get install -y --no-install-recommends "${packages[@]}"
     fi
-    export DICTPEN_KMS_SHIM="/var/cache/dictpen-kms-$compiler-$(sha256sum kms.c | cut -d' ' -f1).so"
+    export DICTPEN_KMS_SHIM="/var/cache/dictpen-kms-$compiler-$(cat kms.c touch_fifo.h | sha256sum | cut -d' ' -f1).so"
     if [ ! -s "$DICTPEN_KMS_SHIM" ]; then
         "$compiler" -shared -nostdlib -fPIC -O2 -I/usr/include/libdrm kms.c -o "$DICTPEN_KMS_SHIM.tmp"
         mv "$DICTPEN_KMS_SHIM.tmp" "$DICTPEN_KMS_SHIM"

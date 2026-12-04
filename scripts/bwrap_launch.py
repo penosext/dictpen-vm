@@ -214,6 +214,12 @@ def launch(dp, pack, headless, amr=None):
         }
         if amr:
             settings.update(amr="/vfb/app.amr", amr_touch_fifo=cfg.get("amr_touch_fifo", False), miniapp_cli=cfg.get("miniapp_cli", "/usr/bin/miniapp_cli"))
+            if cfg.get("amr_fb_touch_path"):
+                settings["amr_fb_touch_path"] = cfg["amr_fb_touch_path"]
+            if cfg.get("amr_phase2_event"):
+                settings["amr_phase2_event"] = cfg["amr_phase2_event"]
+            if cfg.get("amr_preload"):
+                settings["preload"] = cfg["amr_preload"] + settings["preload"]
             if cfg.get("amr_battery"):
                 settings["amr_battery"] = True
             if cfg.get("amr_boot_notify"):
@@ -248,7 +254,7 @@ def launch(dp, pack, headless, amr=None):
                         archive.addfile(info, stream)
                 else:
                     archive.add(source, arcname=f"model/{i}")
-            sources = ["boot.sh", "guest.py", "vfb.c", "kms.c"]
+            sources = ["boot.sh", "guest.py", "vfb.c", "kms.c", "touch_fifo.h"]
             if settings.get("amr_weston_touch"):
                 sources.append("weston_touch.c")
             for src in sources:

@@ -61,6 +61,10 @@ profile = "pear-a6pro"
 "images/a6-2-pro-ro-rootfs.img" = { md5 = "0dfe781b76955f5dfe3d8aedde585c36" }
 "images/a6-2-pro-ro-boot_b.img" = { md5 = "6cfa8d8ac37a057999b69a2c5098e201" }
 [bwrap]
+amr_phase2_event = "after_first_stage"
+amr_preload = ["libstdc++.so.6"]
+amr_battery = true
+amr_touch_fifo = true
 entry = "/usr/bin/miniapp"
 arch = "arm"
 display = "drm"

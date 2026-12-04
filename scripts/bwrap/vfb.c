@@ -23,6 +23,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <linux/fb.h>
+#include "touch_fifo.h"
 
 #ifndef SYS_openat
 #define SYS_openat __NR_openat
@@ -222,6 +223,7 @@ int ioctl(int fd, unsigned long req, ...)
     va_list ap;
     va_start(ap, req); arg = va_arg(ap, void *); va_end(ap);
 
+    if (_IOC_TYPE(req) == 'E' && is_touch_fifo(fd)) return touch_ioctl(req, arg);
     if (fd_is_ours(fd)) {
         switch (req) {
         case FBIOGET_VSCREENINFO:

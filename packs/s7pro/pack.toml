@@ -94,5 +94,9 @@ extra       = ["patches/perl-tree",         # fixup 素材：Debian armhf perl�
 size_mb = 4096
 
 [bwrap]
+amr_touch_fifo = true
+amr_fb_touch_path = "/dev/input/by-path/vm-tp"
+amr_phase2_event = "startup"
+amr_battery = true
 entry = "/usr/bin/miniapp.real"
 touch_paths = ["/dev/input/by-path/axs_ts", "/dev/input/by-path/vm-tp", "/dev/input/by-path/platform-4010000.i2c-event"]
