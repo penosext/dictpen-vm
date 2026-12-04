@@ -5,9 +5,18 @@
 /* qemu-arm 不转译这组 evdev ioctl。只为显式启用的触摸 FIFO 描述其实际事件。 */
 static int is_touch_fifo(int fd) {
     const char *path = getenv("VM_TOUCH_FIFO");
+#ifdef VFB_USE_STATX
+    /* 避免新版 glibc 的 stat/fstat 引入 S6 Pro 固件没有的 GLIBC_2.33。 */
+    struct statx target, opened;
+    return path && syscall(SYS_statx, AT_FDCWD, path, 0, STATX_BASIC_STATS, &target) == 0 &&
+           syscall(SYS_statx, fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &opened) == 0 &&
+           S_ISFIFO(opened.stx_mode) && opened.stx_dev_major == target.stx_dev_major &&
+           opened.stx_dev_minor == target.stx_dev_minor && opened.stx_ino == target.stx_ino;
+#else
     struct stat target, opened;
     return path && stat(path, &target) == 0 && fstat(fd, &opened) == 0 &&
            S_ISFIFO(opened.st_mode) && opened.st_dev == target.st_dev && opened.st_ino == target.st_ino;
+#endif
 }
 
 static void set_bit(unsigned char *bits, unsigned size, unsigned bit) {

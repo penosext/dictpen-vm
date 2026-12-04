@@ -1,10 +1,11 @@
 """Portable x86-64 Linux host for optional Linux-user firmware runtimes."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import struct
 import subprocess
@@ -17,6 +18,7 @@ import urllib.request
 
 
 CONSOLE_ENV = "DICTPEN_BWRAP_CONSOLE_PIPE"
+REUSE_PREFIX = "BWRAP_REUSE "
 FRAME_PREFIX = "BWRAP_FRAME "
 
 
@@ -24,6 +26,7 @@ class ConsoleInput:
     """控制台只通过管道发送触摸和退出。管道关闭也结束本次会话。"""
 
     def __init__(self):
+        self.open_amr = None
         self.closed = threading.Event()
         self.channel = None
         threading.Thread(target=self._read, daemon=True).start()
@@ -35,6 +38,9 @@ class ConsoleInput:
                     line = line.strip()
                     if line == b"quit":
                         break
+                    if self.open_amr and line.startswith(b"open "):
+                        self.open_amr(json.loads(line[5:]))
+                        continue
                     channel = self.channel
                     if channel and re.fullmatch(rb"touch [0-9]{1,5} [0-9]{1,5} [01]", line):
                         channel.sendall(line + b"\n")
@@ -146,6 +152,10 @@ def view(proc, stream, pack, channel):
     window.mainloop()
 
 
+class ApplianceBusy(RuntimeError):
+    pass
+
+
 @contextmanager
 def appliance_lock(cache):
     # 各机型共用可写辅助盘，等 QEMU 完整退出后才释放系统锁。
@@ -159,11 +169,13 @@ def appliance_lock(cache):
                 import fcntl
                 fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise RuntimeError("bwrap 辅助盘正在使用，请等待当前会话退出") from exc
+            raise ApplianceBusy("bwrap 辅助盘正在使用，请等待当前会话退出") from exc
         yield
 
 
-def launch(dp, pack, headless, amr=None):
+def launch(dp, pack, headless, amr=None, reuse=False):
+    if reuse and amr is None:
+        raise ValueError("--reuse 需要 --amr FILE")
     if amr is not None:
         amr = Path(amr).expanduser().resolve()
         if not amr.is_file() or amr.suffix.lower() != ".amr":
@@ -183,8 +195,19 @@ def launch(dp, pack, headless, amr=None):
     cache = Path(dp.VM) / "bwrap"
     cache.mkdir(exist_ok=True)
     console = ConsoleInput() if os.environ.get(CONSOLE_ENV) == "1" and not headless else None
-    with appliance_lock(cache), tempfile.TemporaryDirectory(dir=cache) as folder:
-        temp = Path(folder)
+    record = cache / "reuse.json"
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(appliance_lock(cache))
+        except ApplianceBusy:
+            if not reuse or not record.is_file():
+                raise
+            from bwrap_reuse import submit
+            appid = submit(record, pack.name, amr)
+            print(f"已复用 {pack.name} 会话，appid={appid}", flush=True)
+            return 0
+        record.unlink(missing_ok=True)
+        temp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=cache)))
         image = prepare_image(cache, console)
         if console and console.closed.is_set():
             return 0
@@ -233,10 +256,20 @@ def launch(dp, pack, headless, amr=None):
                 settings["amr_weston_touch"] = True
             if cfg.get("amr_env"):
                 settings["env"] = {**settings["env"], **cfg["amr_env"]}
+        network = "user,id=net"
+        if reuse:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            key = secrets.token_hex(32)
+            settings["reuse_key"] = key
+            network += f",hostfwd=tcp:127.0.0.1:{port}-:18423"
         config.write_text(json.dumps(settings))
         code = temp / "code.tar"
         with tarfile.open(code, "w") as archive:
             archive.add(config, arcname=config.name)
+            if reuse:
+                archive.add(Path(__file__).with_name("bwrap_reuse.py"), arcname="bwrap_reuse.py")
             if amr:
                 archive.add(amr, arcname="app.amr")
             if cfg.get("armhf_preload_source"):
@@ -271,7 +304,7 @@ def launch(dp, pack, headless, amr=None):
             f.truncate(512 + pack.xres*pack.yres*8)
         cmd = [qemu,"-machine","q35","-accel", "whpx" if os.name=="nt" else "kvm",
                "-accel","tcg","-m","1100","-smp","2","-display","none","-monitor","none",
-               "-netdev","user,id=net","-device","virtio-net-pci,netdev=net"]
+               "-netdev",network,"-device","virtio-net-pci,netdev=net"]
         disks = [
             ("host",system,"qcow2",""),("rom",pack.rootfs,"raw",",readonly=on"),
             ("state",state,"raw",",readonly=on"),("code",code,"raw",",readonly=on"),
@@ -330,6 +363,24 @@ def launch(dp, pack, headless, amr=None):
                         raise RuntimeError(f"未取得固件画面，详见 {logpath}")
                     time.sleep(.15)
                 print("bwrap 固件已出画",flush=True)
+                if reuse:
+                    pending = temp / "reuse.json"
+                    pending.write_text(json.dumps(dict(pack=pack.name, port=port, key=key)), encoding="utf8")
+                    pending.chmod(0o600)
+                    pending.replace(record)
+                    stack.callback(record.unlink, missing_ok=True)
+                    if console:
+                        def open_amr(path):
+                            from bwrap_reuse import submit
+                            try:
+                                appid = submit(record, pack.name, Path(path))
+                                result = f"已启动 appid={appid}"
+                            except (OSError, RuntimeError, ValueError) as exc:
+                                result = str(exc)
+                            print(REUSE_PREFIX + result, flush=True)
+                        console.open_amr = lambda path: threading.Thread(
+                            target=open_amr, args=(path,), daemon=True).start()
+                    print("同机型 AMR 会话已就绪", flush=True)
                 if console:
                     console.channel = channel
                     print(FRAME_PREFIX + temp.name, flush=True)

@@ -262,6 +262,7 @@ def start_amr():
         raise RuntimeError("AMR: install 没有返回有效 appid")
     invoke("start", appid, 120)
     print(f"AMR: started appid={appid}", flush=True)
+    return appid
 
 
 weston_input = None
@@ -431,6 +432,9 @@ try:
                 if home_marker:
                     print("AMR: 桌面启动跳转完成", flush=True)
                 start_amr()
+                if cfg.get("reuse_key"):
+                    from bwrap_reuse import serve
+                    serve(cfg["reuse_key"], root / cfg["amr"].lstrip("/"), start_amr)
                 amr_pending = False
                 prev = pages
                 deadline = time.monotonic() + 90

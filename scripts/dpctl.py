@@ -1469,6 +1469,10 @@ exec sh ./run-amr.sh "$amr" "$@"
 
 
 def cmd_up(args):
+    reuse = getattr(args, "reuse", False)
+    if reuse and (args.mode != "bwrap" or not args.amr):
+        print("dpctl: --reuse 需要 --mode bwrap --amr FILE。", file=sys.stderr)
+        return 2
     if args.mode == "bwrap":
         import bwrap_launch
         if (args.runtime_dir or args.fresh or args.fast or args.dev or args.rescue
@@ -1478,7 +1482,7 @@ def cmd_up(args):
             return 2
         try:
             pack = packlib.pick_pack(args.pack or current_pack_name())
-            return bwrap_launch.launch(sys.modules[__name__], pack, args.headless or args.display == "none", amr=args.amr)
+            return bwrap_launch.launch(sys.modules[__name__], pack, args.headless or args.display == "none", amr=args.amr, reuse=reuse)
         except (PackError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"dpctl: {exc}", file=sys.stderr)
             return 2
@@ -2735,6 +2739,7 @@ def main():
     p = sub.add_parser("up", help="start the VM (GUI + persistent state disk)")
     p.add_argument("--mode", choices=["system", "miniapp", "bwrap"], default="system",
                    help="system 启动整机（默认），bwrap 启动固件首页，miniapp 安装并打开指定小程序")
+    p.add_argument("--reuse", action="store_true", help="复用打开的同机型 bwrap 小程序会话")
     p.add_argument("--amr", metavar="FILE", help="miniapp 或 bwrap 模式要启动的 .amr 文件")
     p.add_argument("--runtime-dir", metavar="DIR",
                    help="miniapp 模式的运行时目录")

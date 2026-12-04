@@ -1,11 +1,12 @@
 """在控制台里显示 dpctl 的 bwrap 帧盘，触摸经启动器的标准输入转发。"""
+import json
 import os
 import re
 from collections import deque
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..backends.base import BUTTON_LEFT, Frame
 from ..input import mapper
@@ -17,9 +18,11 @@ import bwrap_launch
 class BwrapView(QWidget):
     finished = Signal(int, str)
 
-    def __init__(self, pack, amr):
+    def __init__(self, pack, amr, *, reuse=False):
         super().__init__()
         self.argv = harness.bwrap_console_argv(pack, amr)
+        if reuse:
+            self.argv.append("--reuse")
         self.width_px, self.height_px = harness.panel(pack)
         self.frame_path = None
         self.sequence = None
@@ -33,6 +36,11 @@ class BwrapView(QWidget):
         self.stop_button.clicked.connect(self.stop)
         header = QHBoxLayout()
         header.addWidget(self.caption, 1)
+        self.open_button = QPushButton(T.TB_BWRAP_OPEN_BTN)
+        self.open_button.setEnabled(False)
+        self.open_button.setVisible(reuse)
+        self.open_button.clicked.connect(self._open_amr)
+        header.addWidget(self.open_button)
         header.addWidget(self.stop_button)
         self.status = QLabel(T.STATUS_BWRAP_STARTING_LOG)
         self.status.setTextFormat(Qt.PlainText)
@@ -62,11 +70,19 @@ class BwrapView(QWidget):
     def start(self):
         self.process.start(self.argv[0], self.argv[1:])
 
+    def _open_amr(self):
+        path = QFileDialog.getOpenFileName(self, T.DLG_MINIAPP_FILE_TITLE, "", T.DLG_MINIAPP_FILE_FILTER_LABEL)[0]
+        if path:
+            self.open_button.setEnabled(False)
+            self.status.setText(T.STATUS_MINIAPP_STARTING_LOG)
+            self.process.write(("open " + json.dumps(path) + "\n").encode("ascii"))
+
     def stop(self):
         if self.stopping:
             return
         self.stopping = True
         self.stop_button.setEnabled(False)
+        self.open_button.setEnabled(False)
         self.status.setText(T.STATUS_BWRAP_STOPPING_STATE)
         self.timer.stop()
         self.process.closeWriteChannel()
@@ -77,10 +93,14 @@ class BwrapView(QWidget):
             folder = line.removeprefix(bwrap_launch.FRAME_PREFIX)
             if (not self.frame_path and not self.stopping and folder != line
                     and re.fullmatch(r"tmp[\w-]+", folder, re.ASCII)):
+                self.open_button.setEnabled(True)
                 self.frame_path = Path(harness.VM) / "bwrap" / folder / "frame.raw"
                 self._refresh()
                 self.timer.start()
             else:
+                if line.startswith(bwrap_launch.REUSE_PREFIX) and not self.stopping:
+                    self.open_button.setEnabled(True)
+                    line = line.removeprefix(bwrap_launch.REUSE_PREFIX)
                 self.messages.append(line)
                 if not self.stopping:
                     self.status.setText(line)

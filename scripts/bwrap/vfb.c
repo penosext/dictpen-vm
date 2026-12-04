@@ -23,6 +23,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <linux/fb.h>
+#include <linux/stat.h>
+#define VFB_USE_STATX
 #include "touch_fifo.h"
 
 #ifndef SYS_openat

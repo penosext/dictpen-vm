@@ -2204,7 +2204,7 @@ class ConsoleWindow(QMainWindow):
         rc, out = harness.start_vm(pack, scan=scan)
         self.bridge.dpctl.emit(T.STATUS_ACTION_START_LOG, rc, out)
 
-    def _start_bwrap(self, *, choose_amr=False) -> None:
+    def _start_bwrap(self, *, choose_amr=False, reuse=False) -> None:
         packs = harness.bwrap_pack_names()
         if not packs:
             self._note(T.STATUS_BWRAP_EMPTY_LOG)
@@ -2218,7 +2218,7 @@ class ConsoleWindow(QMainWindow):
         amr = self._choose_amr() if choose_amr else None
         if choose_amr and not amr:
             return
-        self._bwrap_view = BwrapView(pack, amr)
+        self._bwrap_view = BwrapView(pack, amr, reuse=reuse)
         self._bwrap_view.finished.connect(self._on_bwrap_finished)
         self.pages.addWidget(self._bwrap_view)
         self.pages.setCurrentWidget(self._bwrap_view)
@@ -2248,13 +2248,13 @@ class ConsoleWindow(QMainWindow):
             self, T.DLG_MINIAPP_FILE_TITLE, "", T.DLG_MINIAPP_FILE_FILTER_LABEL)[0]
 
     def _start_miniapp_clicked(self) -> None:
-        modes = [T.DLG_MINIAPP_BUILTIN_LABEL, T.DLG_MINIAPP_EXTERNAL_LABEL]
+        modes = [T.DLG_MINIAPP_BUILTIN_LABEL, T.DLG_MINIAPP_EXTERNAL_LABEL, T.DLG_MINIAPP_REUSE_LABEL]
         mode, accepted = QInputDialog.getItem(self, T.TB_MINIAPP_BTN, T.DLG_MINIAPP_MODE_LABEL,
                                               modes, int(sys.platform.startswith("linux")), False)
         if not accepted:
             return
-        if mode == T.DLG_MINIAPP_BUILTIN_LABEL:
-            self._start_bwrap(choose_amr=True)
+        if mode in (T.DLG_MINIAPP_BUILTIN_LABEL, T.DLG_MINIAPP_REUSE_LABEL):
+            self._start_bwrap(choose_amr=True, reuse=mode == T.DLG_MINIAPP_REUSE_LABEL)
             return
         if not sys.platform.startswith("linux"):
             QMessageBox.information(self, T.TB_MINIAPP_BTN, T.DLG_MINIAPP_LINUX_BODY)

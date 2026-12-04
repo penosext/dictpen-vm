@@ -53,6 +53,21 @@ class TestBwrapConsole(unittest.TestCase):
         view.finished.emit(0, "")
         self.assertEqual(self.win.pages.currentIndex(), 0)
 
+    def test_reuse_uses_existing_canvas_for_second_package(self):
+        picks = [(T.DLG_MINIAPP_REUSE_LABEL, True), ("s6pro", True)]
+        with patch.object(BwrapView, "start"), patch.object(QInputDialog, "getItem", side_effect=picks), \
+             patch.object(QFileDialog, "getOpenFileName", return_value=("/first.amr", "")):
+            self.win.act_miniapp.trigger()
+        view = self.win._bwrap_view
+        self.assertIn("--reuse", view.argv)
+        self.assertFalse(view.open_button.isEnabled())
+        with patch.object(QFileDialog, "getOpenFileName", return_value=("/second app.amr", "")), \
+             patch.object(view.process, "write") as write:
+            view._open_amr()
+        write.assert_called_once_with(b'open "/second app.amr"\n')
+        self.assertIs(self.win.pages.currentWidget(), view)
+        view.finished.emit(0, "")
+
     def test_external_directory_keeps_linux_command(self):
         picks = [(T.DLG_MINIAPP_EXTERNAL_LABEL, True), ("s6pro", True)]
         with patch.object(sys, "platform", "linux"), patch.object(QInputDialog, "getItem", side_effect=picks), \

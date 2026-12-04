@@ -59,6 +59,15 @@ python scripts/dpctl.py up --mode bwrap --pack s6pro --amr packs/s6pro/patches/p
 
 也可以打开控制台，点「启动小程序」→「bwrap 内置」→ 选择机型和本地 `.amr` 文件。启动器等待固件调试套接字就绪，再通过 `miniapp_cli` 安装并打开小程序。A7 Pro 还会等待桌面完成最后一次启动跳转。安装仅在本次会话有效。日志 `vm/bwrap/<机型>-<时间戳>.log` 记录 appid 和启动结果，启动失败时控制台会显示客机报错或近期日志。
 
+**同机型连续启动**。控制台选择「启动小程序」→「bwrap 内置（复用会话）」。第一款小程序出画后，点「打开另一个小程序」即可在同一窗口换包，点「结束会话」释放辅助机。命令行也可以在第一个窗口保持打开时，从另一个终端再次执行带 `--reuse` 的命令：
+
+```powershell
+python scripts/dpctl.py up --mode bwrap --pack s6pro --reuse --amr packs/s6pro/patches/presetpkgs/8080272425914438.amr
+python scripts/dpctl.py up --mode bwrap --pack s6pro --reuse --amr packs/s6pro/patches/presetpkgs/8001650599023931.amr
+```
+
+第一次包含 Debian 和固件宿主的冷启动；后续命令把 AMR 传入已有临时层，等待固件确认安装和启动，输出 appid。画面留在首个窗口。首个命令加 `--headless` 时，全程无窗口，按 Ctrl+C 结束。换机型须先结束当前会话。
+
 小程序依赖的原生库和框架模块须与机型固件兼容，同一个 appid 可能有多个平台版本。仓库 `amrs/8001650599023931.amr` 带有 arm-pear 库，在 S6 Pro 上启动后因缺少框架模块退出。A7P、P5、X3S342、X5 Pro、X6 Pro 和 X7 已用各自固件自带的“设置”（appid `8080272425914438`）验证安装、出画及点击“音量”后的页面切换。P5、X3S342 和 X6 Pro 首次使用内置 AMR 时，Debian 辅助环境会安装 Weston 10 开发依赖并编译触摸模块，后续启动复用缓存。S6 Pro 也已验证内置 AMR。A7 Pro 使用固件自带的 arm-y09 播放器完成了安装、出画和控制台点击。A6 Pro、S7 Pro 已分别用本机固件预装的播放器验证调试连接、安装、出画和点击进入播放设置。详见 [A6 Pro 开发记录](packs/a6pro/README.md) 和 [A7 Pro 开发记录](packs/a7pro/README.md)。
 
 ### 小程序启动模式
