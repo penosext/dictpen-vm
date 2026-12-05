@@ -88,6 +88,8 @@ P5、X3S342、X6 Pro 首次使用内置 AMR 时会安装 Weston 10 开发依赖�
 python scripts/dpctl.py up --mode bwrap --pack s6pro --direct-init vm/bwrap/cold-init-s6 --amr packs/s6pro/patches/presetpkgs/8080272425914438.amr
 ```
 
+控制台可从「启动小程序」选择「bwrap 精简直启（实验）」，再选择 S6 Pro、AMR 和上述目录。
+
 加上 `--direct-init` 后，QEMU 直接加载内核和附带专用入口的 initramfs，挂载原 Debian 辅助盘后运行现有 bwrap 启动脚本。该入口不启动常规 Debian 网络和系统服务，依赖须提前通过常规启动准备好。此实验选项用于单包会话。关窗后辅助机退出。省略参数即可使用常规引导。
 
 ### 小程序启动模式

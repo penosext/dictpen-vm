@@ -278,7 +278,7 @@ def launch(dp, pack, headless, amr=None, reuse=False, direct_init=None):
                 settings["amr_phase2_event"] = cfg["amr_phase2_event"]
             if cfg.get("amr_preload"):
                 settings["preload"] = cfg["amr_preload"] + settings["preload"]
-            if cfg.get("amr_battery"):
+            if direct_init or cfg.get("amr_battery"):
                 settings["amr_battery"] = True
             if cfg.get("amr_boot_notify"):
                 settings["amr_boot_notify"] = cfg["amr_boot_notify"]

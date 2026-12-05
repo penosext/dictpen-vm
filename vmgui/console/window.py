@@ -2206,8 +2206,10 @@ class ConsoleWindow(QMainWindow):
         rc, out = harness.start_vm(pack, scan=scan)
         self.bridge.dpctl.emit(T.STATUS_ACTION_START_LOG, rc, out)
 
-    def _start_bwrap(self, *, choose_amr=False, reuse=False) -> None:
+    def _start_bwrap(self, *, choose_amr=False, reuse=False, direct=False) -> None:
         packs = harness.bwrap_pack_names()
+        if direct:
+            packs = [pack for pack in packs if pack == "s6pro"]
         if not packs:
             self._note(T.STATUS_BWRAP_EMPTY_LOG)
             return
@@ -2220,7 +2222,13 @@ class ConsoleWindow(QMainWindow):
         amr = self._choose_amr() if choose_amr else None
         if choose_amr and not amr:
             return
-        self._bwrap_view = BwrapView(pack, amr, reuse=reuse)
+        direct_init = None
+        if direct:
+            direct_init = QFileDialog.getExistingDirectory(
+                self, T.DLG_BWRAP_DIRECT_TITLE, os.path.join(harness.VM, "bwrap"))
+            if not direct_init:
+                return
+        self._bwrap_view = BwrapView(pack, amr, reuse=reuse, direct_init=direct_init)
         self._bwrap_view.finished.connect(self._on_bwrap_finished)
         self.pages.addWidget(self._bwrap_view)
         self.pages.setCurrentWidget(self._bwrap_view)
@@ -2250,10 +2258,14 @@ class ConsoleWindow(QMainWindow):
             self, T.DLG_MINIAPP_FILE_TITLE, "", T.DLG_MINIAPP_FILE_FILTER_LABEL)[0]
 
     def _start_miniapp_clicked(self) -> None:
-        modes = [T.DLG_MINIAPP_BUILTIN_LABEL, T.DLG_MINIAPP_EXTERNAL_LABEL, T.DLG_MINIAPP_REUSE_LABEL]
+        modes = [T.DLG_MINIAPP_BUILTIN_LABEL, T.DLG_MINIAPP_EXTERNAL_LABEL, T.DLG_MINIAPP_REUSE_LABEL,
+                 T.DLG_MINIAPP_DIRECT_LABEL]
         mode, accepted = QInputDialog.getItem(self, T.TB_MINIAPP_BTN, T.DLG_MINIAPP_MODE_LABEL,
                                               modes, int(sys.platform.startswith("linux")), False)
         if not accepted:
+            return
+        if mode == T.DLG_MINIAPP_DIRECT_LABEL:
+            self._start_bwrap(choose_amr=True, direct=True)
             return
         if mode in (T.DLG_MINIAPP_BUILTIN_LABEL, T.DLG_MINIAPP_REUSE_LABEL):
             self._start_bwrap(choose_amr=True, reuse=mode == T.DLG_MINIAPP_REUSE_LABEL)
