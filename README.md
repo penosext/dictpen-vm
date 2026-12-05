@@ -80,6 +80,16 @@ python scripts/dpctl.py up --mode bwrap --pack s6pro --reuse --amr packs/s6pro/p
 
 P5、X3S342、X6 Pro 首次使用内置 AMR 时会安装 Weston 10 开发依赖并编译触摸模块，后续复用缓存。二阶段启动与触摸适配详见各机型开发记录。[A6 Pro](packs/a6pro/README.md) · [A7 Pro](packs/a7pro/README.md) · [S7 Pro](packs/s7pro/README.md) · [X7](packs/x7/README.md)
 
+#### S6 Pro 精简直启（实验选项）
+
+先成功运行一次常规的 S6 Pro 内置 AMR 会话并退出，让 Debian 辅助盘缓存运行依赖。从同一辅助盘的 `/boot` 导出对应版本的 `vmlinuz-*-amd64` 和 `initrd.img-*-amd64`，放入单独的本地目录。可在 Linux 上只读挂载辅助盘的根分区后复制这两个文件，一个目录保留一组版本。
+
+```powershell
+python scripts/dpctl.py up --mode bwrap --pack s6pro --direct-init vm/bwrap/cold-init-s6 --amr packs/s6pro/patches/presetpkgs/8080272425914438.amr
+```
+
+加上 `--direct-init` 后，QEMU 直接加载内核和附带专用入口的 initramfs，挂载原 Debian 辅助盘后运行现有 bwrap 启动脚本。该入口不启动常规 Debian 网络和系统服务，依赖须提前通过常规启动准备好。此实验选项用于单包会话。关窗后辅助机退出。省略参数即可使用常规引导。
+
 ### 小程序启动模式
 
 在 Linux 上，点「启动小程序」→「外部运行时目录」，可选择任意已安装的机型包，再选其小程序运行时目录
