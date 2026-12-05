@@ -62,7 +62,7 @@ def main(argv=None) -> int:
     win = W.ConsoleWindow(cfg, Session(cfg), "p5")
     for timer in (win._probe_timer, win._serial_timer, win._rate_timer):
         timer.stop()
-    win._packs = [{"name": "p5", "runtime": "p5", "ready": True,
+    win._packs = [{"name": "p5", "runtime": "rockchip-linux-ext4", "ready": True,
                    "panel": [960, 480]}]
     win.resize(1280, 860)
     win.show()
@@ -193,6 +193,13 @@ def main(argv=None) -> int:
     board.show()
     board.activateWindow()
     QTest.qWait(150)
+    # 0.5：样例板渲染前清焦点 ——「正常」列不得带焦点环（焦点列用样式自己画）。
+    board.setFocusPolicy(Qt.NoFocus)
+    for child in board.findChildren(QPushButton):
+        child.setFocusPolicy(Qt.NoFocus)
+        child.clearFocus()
+    QApplication.processEvents()
+    QTest.qWait(50)
     save(board, "09-button-board.png")
     board.close()
 

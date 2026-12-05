@@ -231,6 +231,8 @@ QToolBar QToolButton[kind="secondary"]:disabled,
 QToolBar QToolButton[kind="text"]:disabled { background: transparent;
               color: @text_disabled; border-color: @hairline_off; }
 QToolBar QToolButton:focus { border: 2px solid @focus; }
+/* U4a 1.7：「⋯」只有文字，不要 Qt 再画一颗菜单箭头（真窗里会叠成两行）。 */
+QToolButton#overflowBtn::menu-indicator { image: none; }
 
 /* ---- 焦点环：QSS 没有 outline，统一用 2px 实线 ---- */
 QPushButton:focus, QToolButton:focus, QLineEdit:focus, QPlainTextEdit:focus,

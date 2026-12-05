@@ -215,6 +215,20 @@ class TestFreshUiFlow(unittest.TestCase):
         self.assertEqual(self.calls, [("x6pro", True)])
         self.assertTrue(os.path.exists(self.src + ".bak"))
 
+    def test_danger_card_lives_on_machine_page_and_keeps_enable_rule(self):
+        """U4a 1.4：入口搬到配置页底部的「危险操作」卡片，启用规则不变。"""
+        from vmgui.core import rules as R
+        self.assertTrue(self.win.machine_page.isAncestorOf(self.win.btn_fresh),
+                        "重建按钮必须挂在配置页上")
+        self.assertEqual(T.MACHINE_DANGER_LABEL, "危险操作")
+        self.assertIn("状态盘", T.MACHINE_DANGER_BODY)
+        with mock.patch.object(harness, "fast_status",
+                               lambda pack: {"ready": False, "pack": pack}):
+            self.win._apply_decision(R.Decision(R.VIEW_VM_DOWN))
+            self.assertTrue(self.win.btn_fresh.isEnabled(), "停机且有状态盘时应可用")
+            self.win._apply_decision(R.Decision(R.VIEW_NONE))
+            self.assertFalse(self.win.btn_fresh.isEnabled(), "运行时必须禁用")
+
 
 if __name__ == "__main__":
     unittest.main()

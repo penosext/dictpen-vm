@@ -106,10 +106,10 @@ class TestFreshDialogs(Base):
         box = Box.instances[-1]
         self.assertEqual(box.title, T.DLG_FRESH_TITLE)
         self.assertEqual(box.text, "重建 p5 的状态盘？")
-        self.assertIn("vm\\state-p5.img（2.0 GiB）",
+        self.assertIn("vm\\state-p5.img（2.0\u00a0GiB）",
                       box.informative.splitlines()[0])
 
-        reason = "可用空间不足（需要 2.1 GiB，可用 1.0 GiB）"
+        reason = "可用空间不足（需要 2.1\u00a0GiB，可用 1.0\u00a0GiB）"
         Box = _make_box("cancel")
         with mock.patch.object(W, "QMessageBox", Box):
             win._fresh_backup_failed(reason)
@@ -121,12 +121,59 @@ class TestFreshDialogs(Base):
                          list(W.FRESH_ABORT_CHOICES))
 
 
+class TestDialogUnits(Base):
+    """U4a 0.3：对话框里的数 + 单位用不换行空格，且对话框有 480 逻辑像素最小宽度。"""
+
+    def _path(self):
+        td = tempfile.mkdtemp(prefix="u4a-dialog-")
+        self.addCleanup(__import__("shutil").rmtree, td, True)
+        path = os.path.join(td, "state-p5.img")
+        with open(path, "wb") as f:
+            f.write(b"x")
+        return path
+
+    def test_fresh_confirm_box_nbsp_and_min_width(self):
+        win = self._window()
+        path = self._path()
+        Box = _make_box("cancel")
+        with mock.patch.object(H, "state_image",
+                               lambda pack: (path, 2 * 1024 ** 3)), \
+                mock.patch.object(W, "QMessageBox", Box):
+            win._fresh_clicked()
+        box = Box.instances[-1]
+        self.assertEqual(box.minimum_width, W.DIALOG_MIN_WIDTH)
+        self.assertIn("（2.0\u00a0GiB）", box.informative)
+        self.assertNotIn("（2.0 GiB）", box.informative)
+
+    def test_backup_abort_box_nbsp_and_min_width(self):
+        win = self._window()
+        reason = "可用空间不足（需要 2.1\u00a0GiB，可用 1.0\u00a0GiB）"
+        Box = _make_box("cancel")
+        with mock.patch.object(W, "QMessageBox", Box):
+            win._fresh_backup_failed(reason)
+        box = Box.instances[-1]
+        self.assertEqual(box.minimum_width, W.DIALOG_MIN_WIDTH)
+        self.assertIn("2.1\u00a0GiB", box.text)
+        self.assertIn("1.0\u00a0GiB", box.text)
+
+    def test_real_message_box_keeps_nbsp(self):
+        """真正塞进 Qt 的 QMessageBox 读回来仍是 NBSP（不是我们自己的变量）。"""
+        from PySide6.QtWidgets import QMessageBox
+        body = W.fresh_warning_text("p5", r"vm\state-p5.img", 2 * 1024 ** 3)
+        box = QMessageBox()
+        box.setMinimumWidth(W.DIALOG_MIN_WIDTH)
+        box.setText(body)
+        self.assertIn("2.0\u00a0GiB", box.text())
+        self.assertEqual(box.minimumWidth(), 480)
+        box.deleteLater()
+
+
 class TestWaitText(Base):
     def test_seconds_to_minutes(self):
         win = self._window()
-        cases = [(59, "界面启动中 · 已等 59 秒"),
-                 (60, "界面启动中 · 已等 1 分 0 秒"),
-                 (3601, "界面启动中 · 已等 60 分 1 秒")]
+        cases = [(59, "界面启动中 · 已等 59\u00a0秒"),
+                 (60, "界面启动中 · 已等 1\u00a0分 0\u00a0秒"),
+                 (3601, "界面启动中 · 已等 60\u00a0分 1\u00a0秒")]
         for secs, want in cases:
             win._probe = P.Probe(values={"uptime": str(secs)}, channel="ssh")
             title, _body = self._empty(win, R.Decision(R.VIEW_BOOTING))

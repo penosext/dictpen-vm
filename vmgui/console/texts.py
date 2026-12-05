@@ -41,7 +41,7 @@ TB_SIDEBAR_KEY_BTN = '右侧栏'
 
 TB_SIDEBAR_CLOSED_LABEL = '右侧栏 ▸'
 
-TB_DEVICE_BTN = '设备'
+TB_PACK_BTN = '固件包'
 
 TB_SCAN_BTN = '扫描翻译'
 
@@ -55,7 +55,7 @@ TB_STATUS_LABEL = '正在收集状态…'
 
 TB_PAUSE_LABEL = '暂停画面'
 
-TB_SCAN_LABEL = '启动时启用扫描翻译'
+TB_SCAN_LABEL = '启动时预加载扫描翻译'
 
 TB_CUT_BTN = '立即断电'
 
@@ -212,7 +212,7 @@ TIP_PAUSE_TIP = '暂停或继续画面；继续时补一帧'
 
 TIP_SCAN_TIP = '下次启动时是否预加载扫描翻译'
 
-TIP_SIDEBAR_TIP = '展开或收起右侧栏'
+TIP_SIDEBAR_TIP = '展开或收起右侧栏（Ctrl+B）'
 
 TIP_FAST_TIP = '从首页快照恢复；无音频，不预加载扫描翻译'
 
@@ -394,8 +394,8 @@ def empty_serial_body(serial_tail):
 def empty_waited_text(seconds, with_minutes):
     """已等时长：seconds 为整数秒，with_minutes 为是否显示分。"""
     if with_minutes:
-        return f'已等 {seconds // 60} 分 {seconds % 60} 秒'
-    return f'已等 {seconds} 秒'
+        return f'已等 {seconds // 60}\u00a0分 {seconds % 60}\u00a0秒'
+    return f'已等 {seconds}\u00a0秒'
 
 
 def empty_boot_waited_text(waited_text):
@@ -584,12 +584,12 @@ STATUS_DISK_FULL_KEY_LABEL = '状态盘快满'
 
 def status_uptime_text(amount, unit):
     """运行时长：amount 为整数，unit 为 min/hour。"""
-    return f'{amount} 分' if unit == 'min' else f'{amount} 小时'
+    return f'{amount}\u00a0分' if unit == 'min' else f'{amount}\u00a0小时'
 
 
 def status_uptime_minutes(minutes):
     """状态栏 uptime：minutes 为整数分钟。"""
-    return f'{minutes} 分'
+    return f'{minutes}\u00a0分'
 
 
 def status_uptime_line(token):
@@ -980,6 +980,10 @@ MACHINE_DEFAULT_LABEL = '（清空＝跟着 runtime 默认）'
 
 MACHINE_WRITE_LOG = '写进了 vm/machine.toml。下次起机才生效 —— 现在跑着那台还是旧值；要立刻生效按「重启现在生效」。'
 
+MACHINE_DANGER_LABEL = '危险操作'
+
+MACHINE_DANGER_BODY = '重建会删除这个固件包的状态盘；会先尝试复制一份 .bak，空间不足或复制失败就中止。'
+
 
 def machine_identity_note(ap_text, sn_tail, uuid_tail):
     """身份行：ap_text/sn_tail/uuid_tail 均为文本。"""
@@ -1002,8 +1006,8 @@ def machine_pack_line(pack_name):
 
 
 def machine_pack_selected(pack_name):
-    """设备按钮文字：pack_name 为包名文本。"""
-    return f'设备 {pack_name}'
+    """固件包按钮文字：pack_name 为包名文本。"""
+    return f'固件包 {pack_name}'
 
 
 def machine_apply_note(pack_name):
@@ -1028,7 +1032,7 @@ def machine_next_reading(value_text, source_text):
 
 def machine_guest_memory_line(memory_gib):
     """客机内存行：memory_gib 为浮点 GiB。"""
-    return f'｜客机看到 {memory_gib:.2f} GiB'
+    return f'｜客机看到 {memory_gib:.2f}\u00a0GiB'
 
 
 def machine_guest_cpu_line(cpu_count):
@@ -1038,12 +1042,12 @@ def machine_guest_cpu_line(cpu_count):
 
 def machine_disk_file_line(disk_mib):
     """盘文件行：disk_mib 为整数 MiB。"""
-    return f'盘文件 {disk_mib} MiB'
+    return f'盘文件 {disk_mib}\u00a0MiB'
 
 
 def machine_guest_fs_line(fs_mib):
     """客机文件系统行：fs_mib 为整数 MiB。"""
-    return f'｜客机 fs {fs_mib} MiB'
+    return f'｜客机 fs {fs_mib}\u00a0MiB'
 
 
 def machine_write_failed(field_name):

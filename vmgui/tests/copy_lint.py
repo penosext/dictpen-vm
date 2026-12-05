@@ -36,7 +36,7 @@ FORBIDDEN = [
     ("markdown 语法", re.compile(r"\*\*")),
     ("定义式写法", re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+\s*=\s*[\u4e00-\u9fff]")),
     ("口语动词", re.compile(
-        r"关掉|搞|弄|(?<![调完修])整(?![个数量块理体齐合盘])")),
+        r"关掉|搞|弄|整(?=一下|成|好|完|了|$|[。！？!?，,、；;：:])")),
 ]
 TIME = re.compile(r"约\s*\d+(?:\.\d+)?\s*(?:秒|分钟)")
 PID = re.compile(r"\w+\(\d+\)")
@@ -110,6 +110,10 @@ def check(it):
             bad.append(label)
     if "设备" in text and re.search(r"(固件|包|切换|选择|目标|管理|机型|镜像)", text):
         bad.append("指固件包时的设备")
+    # U4a 0.1：单独一颗「设备」按钮 / 「设备 p5」也一样在指固件包。
+    if re.match(r"^设备(?:\s|$)", text.strip()):
+        if "指固件包时的设备" not in bad:
+            bad.append("指固件包时的设备")
     if it["kind"] == "tooltip" and len(text) > 40:
         bad.append("tooltip 超 40 字")
     if it["kind"] in ("正文", "对话框正文") and len([x for x in SENT.split(text) if x.strip()]) > 3:

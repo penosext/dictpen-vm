@@ -27,7 +27,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFile
                                QListWidgetItem,
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QSizePolicy, QStackedWidget, QStatusBar,
-                               QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
+                               QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
+                               QWidgetAction)
 
 from ..backends.base import BUTTON_LEFT, BUTTON_RIGHT
 from ..core import events as ev
@@ -96,11 +97,23 @@ TOOLTIPS = {T.TB_START_BTN: T.TIP_START_TIP,
             T.TB_STOP_BTN: T.TIP_STOP_TIP,
             T.TB_RESTART_BTN: T.TIP_RESTART_TIP,
             T.TB_SHOT_BTN: T.TIP_SHOT_TIP,
-            T.TB_DEVICE_BTN: T.TIP_DEVICE_TIP,
+            T.TB_PACK_BTN: T.TIP_DEVICE_TIP,
             T.TB_BACK_BTN: T.TIP_BACK_TIP,
             T.TB_PAUSE_LABEL: T.TIP_PAUSE_TIP,
             T.TB_SCAN_BTN: T.TIP_SCAN_TIP,
             T.TB_SIDEBAR_KEY_BTN: T.TIP_SIDEBAR_TIP}
+
+# U4a 1.6 / 0.3：窗口最小宽度与对话框最小宽度（逻辑像素）。
+WINDOW_MIN_WIDTH = 900
+DIALOG_MIN_WIDTH = 480
+
+# U4a 1.7：溢出收起的优先级 —— 整组依次收起，前一组收完还不够才动下一组。
+OVERFLOW_GROUPS = (("act_escape", "home", "vol_down", "vol_up"),
+                   ("btn_zoom",),
+                   ("act_shot", "chk_pause"),
+                   ("act_fast", "act_fast_save", "act_restart"))
+# 始终留在工具条上的项（其余都可以被 ⋯ 收走）。
+ALWAYS_VISIBLE = ("btn_pack", "btn_start", "btn_stop", "act_drawer")
 
 # `39` §2 #2 / §5 #8：面板里那行引导**不许**出现 `dpctl`（人不知道它是什么）。
 SHELL_PLACEHOLDER = T.CMD_SHELL_PLACEHOLDER
@@ -282,7 +295,7 @@ def _size_text(n: int) -> str:
     """
     for unit, div in (("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)):
         if n >= div:
-            return f"{n / div:.1f} {unit}"
+            return f"{n / div:.1f}\u00a0{unit}"
     return f"{n} B"
 
 
@@ -465,6 +478,7 @@ class UiBridge(QObject):
 class ConsoleWindow(QMainWindow):
     def __init__(self, cfg, session, pack: Optional[str] = None) -> None:
         super().__init__()
+        self.setMinimumWidth(WINDOW_MIN_WIDTH)
         self.cfg = cfg
         self.session = session
         self.pack = pack or harness.current_pack()
@@ -623,57 +637,299 @@ class ConsoleWindow(QMainWindow):
         self.lbl_rate.setText(text)
 
     def _build_toolbar(self) -> None:
+        """U4a 1.1：按视觉规范 v1.1 的第 1、3 条分组，右侧只留「⋯」溢出。
+
+        分组：固件包 ｜ 电源/快照 ｜ 应急与实体键 ｜ 画面（截图/暂停/缩放/右侧栏） ｜ ⋯
+        「画面间隔」读数本步保持原位（U4b 才移到状态栏）。
+        """
         tb = QToolBar(T.TB_CONSOLE_LABEL, self)
         tb.setMovable(False)
+        tb.setFloatable(False)
         self.addToolBar(tb)
-        self.toolbar = tb                       # 算可用区要它的高度
-        self.act_start = self._tb_action(tb, T.TB_START_BTN, self._start_clicked)
-        self.act_fast = self._tb_action(tb, T.TB_FAST_BTN, self._fast_start_clicked)
+        self.toolbar = tb
+        self._tb_actions = {}
+        self._tb_order = []
+        self._tb_separators = []
+        self._overflow_collapsed = set()
+        self._overflow_sig = None
+        self._overflow_busy = False
+
+        def sep():
+            a = tb.addSeparator()
+            self._tb_separators.append(a)
+            self._tb_order.append(f"sep{len(self._tb_separators)}")
+            return a
+
+        def put(name, action):
+            self._tb_actions[name] = action
+            self._tb_order.append(name)
+            tb.addAction(action)
+            return action
+
+        def put_widget(name, widget):
+            action = tb.addWidget(widget)
+            self._tb_actions[name] = action
+            self._tb_order.append(name)
+            return action
+
+        # 1) 固件包
+        self._build_pack_menu()
+        put_widget("btn_pack", self.btn_pack)
+        sep()
+
+        # 2) 启动（分裂）→ 快速启动 → 保存快照 → 关机（分裂）→ 重启
+        self._build_start_button()
+        put_widget("btn_start", self.btn_start)
+        self.act_fast = self._tb_action(T.TB_FAST_BTN, self._fast_start_clicked)
         self.act_fast.setToolTip(T.TIP_FAST_TIP)
-        self.act_fast_save = self._tb_action(tb, T.TB_FAST_SAVE_BTN, self._fast_save_clicked)
+        put("act_fast", self.act_fast)
+        self.act_fast_save = self._tb_action(T.TB_FAST_SAVE_BTN, self._fast_save_clicked)
         self.act_fast_save.setToolTip(T.TIP_FAST_SAVE_TIP)
-        self.act_stop = self._tb_action(tb, T.TB_STOP_BTN, self._stop_clicked)
-        # 「重启」= 看得见两步的 down + up（决策 #71）；「立即断电」在抽屉里（破坏性动词
-        # 不该占主区，两颗行为相近的破坏性按钮比一颗更糟 —— 千问否掉了"优雅/强制"并列）。
-        self.act_restart = self._tb_action(tb, T.TB_RESTART_BTN, self._restart_clicked)
-        self.act_shot = self._tb_action(tb, T.TB_SHOT_BTN, self._shot_clicked)
-        # 「点左上角」应急键（#74）：触摸链断掉时**唯一不依赖 guest UI 的出口** ——
-        # 拦路页（"开始激活"）实测是整页纯黑 + 一颗发光按钮、**无 × 无返回**，
-        # 而 `sendkey esc/backspace` 对它零作用（`40` §5.2）。
-        self.act_escape = self._tb_action(tb, T.TB_BACK_BTN, self._escape_clicked)
-        # 实体键（Q88/Q90/Q92）：语义键名在这里，具体码**按包**从
-        # packs/<名>/patches/vm-keys.env 读（客机 S21vm-keys 读同一份起 uinput）。
-        # x6pro: Home 102 / 音量 115,114；s6pro/x5pro: Home 139；s7/a6/a7: Home 102；x7 无。
-        # 播放键 164 不摆：厂商 key config 里没有 play_key，固件不建播放模块。
+        put("act_fast_save", self.act_fast_save)
+        self._build_stop_button()
+        put_widget("btn_stop", self.btn_stop)
+        self.act_restart = self._tb_action(T.TB_RESTART_BTN, self._restart_clicked)
+        put("act_restart", self.act_restart)
+        sep()
+
+        # 3) 返回 / 实体键
+        self.act_escape = self._tb_action(T.TB_BACK_BTN, self._escape_clicked)
+        put("act_escape", self.act_escape)
         self._key_actions = {}
         for _name, _t, _tip in (("home", "Home", T.TB_HOME_TIP),
                                 ("vol_down", T.TB_VOLUME_DOWN_LABEL, T.TB_VOLUME_DOWN_TIP),
                                 ("vol_up", T.TB_VOLUME_UP_LABEL, T.TB_VOLUME_UP_TIP)):
-            _act = self._tb_action(tb, _t, lambda _=False, n=_name: self._send_key(n))
+            _act = self._tb_action(_t, lambda _=False, n=_name: self._send_key(n))
             _act.setToolTip(_tip)
             _act.setProperty("tip_ok", _tip)
             self._key_actions[_name] = _act
+            put(_name, _act)
         self._sync_key_actions()
-        spacer = QWidget()
-        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        tb.addWidget(spacer)
-        # `39` §2 #3：动词到抽屉键之间那条空档白送 —— 放**我们自己量的**取帧节奏，
-        # 让人知道"慢在哪"（`38` §1 的反例：不许按"换了 CSS 就不卡"承诺）。
-        self.lbl_rate = QLabel(T.TB_FRAME_INTERVAL_LABEL)
-        self.lbl_rate.setObjectName("rate")
-        self.lbl_rate.setToolTip(
-            T.TIP_FRAME_INTERVAL_TIP)
-        tb.addWidget(self.lbl_rate)
-        self._build_zoom_menu(tb)
-        self._build_pack_menu(tb)
-        self.act_drawer = self._tb_action(tb, T.TB_SIDEBAR_BTN, self._toggle_drawer, checkable=True)
+        sep()
+
+        # 4) 画面：截图 / 暂停 / 缩放 / 右侧栏
+        self.act_shot = self._tb_action(T.TB_SHOT_BTN, self._shot_clicked)
+        put("act_shot", self.act_shot)
+        self.chk_pause = QAction(T.TB_PAUSE_LABEL, self, checkable=True)
+        self.chk_pause.setToolTip(T.TIP_PAUSE_TIP)
+        self.chk_pause.toggled.connect(self._pause_toggled)
+        put("chk_pause", self.chk_pause)
+        self._build_zoom_menu()
+        put_widget("btn_zoom", self.btn_zoom)
+        self.act_drawer = self._tb_action(T.TB_SIDEBAR_BTN, self._toggle_drawer,
+                                          checkable=True)
         self.act_drawer.setShortcut(QKeySequence(TOGGLE_SIDEBAR_SHORTCUT))
         self.act_drawer.setChecked(True)
+        put("act_drawer", self.act_drawer)
+        sep()
+
+        # 右侧：取帧节奏（原位）+ 「⋯」溢出
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        put_widget("spacer", spacer)
+        self.lbl_rate = QLabel(T.TB_FRAME_INTERVAL_LABEL)
+        self.lbl_rate.setObjectName("rate")
+        self.lbl_rate.setToolTip(T.TIP_FRAME_INTERVAL_TIP)
+        put_widget("lbl_rate", self.lbl_rate)
+        self._sep_overflow = sep()
+
+        self.overflow_menu = QMenu(self)
+        self.btn_overflow = QToolButton()
+        self.btn_overflow.setObjectName("overflowBtn")
+        self.btn_overflow.setText("⋯")
+        self.btn_overflow.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.btn_overflow.setPopupMode(QToolButton.InstantPopup)
+        self.btn_overflow.setMenu(self.overflow_menu)
+        self.btn_overflow.setToolTip("更多操作")
+        put_widget("btn_overflow", self.btn_overflow)
+
         # 工具条按钮只在键盘导航时出现焦点环（鼠标点击不抢焦点）。
         for button in tb.findChildren(QToolButton):
             button.setFocusPolicy(Qt.TabFocus)
+        QTimer.singleShot(0, self._update_overflow)
 
-    def _build_zoom_menu(self, tb) -> None:
+    def _build_start_button(self) -> None:
+        """1.2 分裂按钮：主键 = 启动，箭头菜单 = 「启动时预加载扫描翻译」。"""
+        self.act_start = self._tb_action(T.TB_START_BTN, self._start_clicked)
+        self.start_menu = QMenu(self)
+        self.chk_scan = QAction(T.TB_SCAN_LABEL, self, checkable=True)
+        self.chk_scan.setToolTip(T.TIP_SCAN_TIP)
+        self.chk_scan.setChecked(harness.scan_enabled())
+        self.chk_scan.toggled.connect(self._scan_toggled)
+        self.start_menu.addAction(self.chk_scan)
+        self.btn_start = QToolButton(self)
+        self.btn_start.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.btn_start.setPopupMode(QToolButton.MenuButtonPopup)
+        self.btn_start.setDefaultAction(self.act_start)
+        self.btn_start.setMenu(self.start_menu)
+
+    def _build_stop_button(self) -> None:
+        """1.2 分裂按钮：主键 = 关机，箭头菜单 = 「立即断电」（danger）。"""
+        self.act_stop = self._tb_action(T.TB_STOP_BTN, self._stop_clicked)
+        self.stop_menu = QMenu(self)
+        cut_box = QPushButton(T.TB_CUT_BTN)
+        cut_box.setProperty("kind", "danger")
+        self.btn_cut = QWidgetAction(self)
+        self.btn_cut.setText(T.TB_CUT_BTN)
+        self.btn_cut.setProperty("kind", "danger")
+        self.btn_cut.setDefaultWidget(cut_box)
+        cut_box.clicked.connect(self.btn_cut.trigger)
+        self.btn_cut.setEnabled(False)
+        self.btn_cut.triggered.connect(self._cut_clicked)
+        self.stop_menu.addAction(self.btn_cut)
+        self.btn_stop = QToolButton(self)
+        self.btn_stop.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.btn_stop.setPopupMode(QToolButton.MenuButtonPopup)
+        self.btn_stop.setDefaultAction(self.act_stop)
+        self.btn_stop.setMenu(self.stop_menu)
+
+    def _update_overflow(self) -> None:
+        """1.7：宽度不够时按优先级整组收进「⋯」；有重入保护。"""
+        if getattr(self, "_overflow_busy", False) or not hasattr(self, "toolbar"):
+            return
+        self._overflow_busy = True
+        try:
+            # 两趟：第一趟把项放回去并触发一次真实布局，第二趟量到的才是带皮肤的宽度。
+            for _ in range(2):
+                widths = self._item_widths()
+                candidates = [set()]
+                acc = set()
+                for group in OVERFLOW_GROUPS:
+                    acc |= set(group)
+                    candidates.append(set(acc))
+                chosen = candidates[-1]
+                for collapsed in candidates:
+                    if self._need_width(widths, collapsed) <= self.toolbar.width():
+                        chosen = collapsed
+                        break
+                self._apply_collapse(chosen)
+                self.toolbar.layout().activate()
+            self._set_overflow_menu(chosen)
+            self._sync_separators(chosen)
+            self._overflow_collapsed = set(chosen)
+            # Qt 的工具栏布局会先把"放不下"的尾部项藏起来（即使我们算过放得下）。
+            # 按我们算出的集合把每一项显式摆回来，别留一瞬被 Qt 藏起来的按钮。
+            for name, action in self._tb_actions.items():
+                if name == "btn_overflow" or name in chosen:
+                    continue
+                widget = self.toolbar.widgetForAction(action)
+                if widget is not None:
+                    widget.setVisible(True)
+            widget = self.toolbar.widgetForAction(
+                self._tb_actions["btn_overflow"])
+            if widget is not None:
+                widget.setVisible(bool(chosen))
+        finally:
+            self._overflow_busy = False
+        self._hide_ext_button()
+
+    def _item_widths(self) -> dict:
+        """先把所有项放回工具条量一次自然宽度 —— 不依赖 QToolBarLayout 的缓存。"""
+        self._apply_collapse(())
+        tb = self.toolbar
+        tb.ensurePolished()
+        out = {}
+        for name in self._tb_order:
+            action = self._tb_actions.get(name)
+            widget = tb.widgetForAction(action) if action is not None else None
+            if widget is not None:
+                widget.ensurePolished()
+            out[name] = max(0, widget.sizeHint().width()) if widget is not None else 0
+        return out
+
+    def _need_width(self, widths, collapsed) -> int:
+        """4 px 栅格 + 工具条左右各 8 px padding 的算术模型（与真窗几何对得上）。"""
+        names = []
+        for name in self._tb_order:
+            if name not in self._tb_actions:
+                continue
+            if name == "btn_overflow":
+                if collapsed:
+                    names.append(name)
+                continue
+            if name in ALWAYS_VISIBLE or name not in collapsed:
+                names.append(name)
+        total = sum(widths.get(name, 0) for name in names)
+        # +40：Qt 的 QToolBarLayout 还额外算左右 padding 与扩展位（实测差 36~40 px）。
+        return total + 4 * max(0, len(names) - 1) + 16 + 40
+
+    def _apply_collapse(self, collapsed) -> None:
+        tb = self.toolbar
+        present = set(tb.actions())
+        for name in self._tb_order:
+            if name not in self._tb_actions or name in ALWAYS_VISIBLE:
+                continue
+            action = self._tb_actions[name]
+            want = name not in collapsed
+            if want and action not in present:
+                self._insert_toolbar_action(name, action)
+            elif not want and action in present:
+                tb.removeAction(action)
+
+    def _insert_toolbar_action(self, name, action) -> None:
+        """按 `_tb_order` 的原位插回去，保持分组顺序。"""
+        tb = self.toolbar
+        try:
+            pos = self._tb_order.index(name)
+        except ValueError:
+            tb.addAction(action)
+            return
+        present = set(tb.actions())
+        for later in self._tb_order[pos + 1:]:
+            nxt = self._tb_actions.get(later)
+            if nxt is not None and nxt in present:
+                tb.insertAction(nxt, action)
+                return
+        tb.addAction(action)
+
+    def _set_overflow_menu(self, collapsed) -> None:
+        """收起集合变化时才重建菜单；菜单里放**同一个 QAction**，不复制处理逻辑。"""
+        sig = tuple(n for n in self._tb_order if n in collapsed)
+        if sig == self._overflow_sig:
+            return
+        self._overflow_sig = sig
+        self.overflow_menu.clear()
+        for name in sig:
+            if name == "btn_zoom":
+                sub = self.overflow_menu.addMenu(T.TB_ZOOM_BTN.strip())
+                for action in self.zoom_actions.values():
+                    sub.addAction(action)
+            else:
+                self.overflow_menu.addAction(self._tb_actions[name])
+        self._tb_actions["btn_overflow"].setVisible(bool(sig))
+
+    def _sync_separators(self, collapsed) -> None:
+        """收起后不留双线：只有两侧都还有可见项时才画分隔线。"""
+        nav = not set(OVERFLOW_GROUPS[0]) <= collapsed
+        screen = not set(OVERFLOW_GROUPS[2]) <= collapsed
+        vis = (True, nav, screen, True, bool(collapsed))
+        for action, on in zip(self._tb_separators, vis):
+            action.setVisible(on)
+        self._sep_overflow.setVisible(bool(collapsed))
+
+    def _hide_ext_button(self) -> None:
+        """Qt 自带的扩展按钮任何宽度都不许出现（1.7）。
+
+        Qt 在每次布局里都会把它 `show()` 回来，所以只隐藏一次不成立 —— 装事件过滤器，
+        Show 事件直接吞掉。
+        """
+        ext = self.toolbar.findChild(QToolButton, "qt_toolbar_ext_button")
+        if ext is None:
+            return
+        if getattr(self, "_ext_button", None) is not ext:
+            self._ext_button = ext
+            ext.installEventFilter(self)
+        ext.setVisible(False)
+        ext.setEnabled(False)
+
+    def eventFilter(self, obj, event) -> bool:                     # noqa: N802
+        if (obj is getattr(self, "_ext_button", None)
+                and event.type() == QEvent.Show):
+            obj.setVisible(False)
+            return True
+        return super().eventFilter(obj, event)
+
+    def _build_zoom_menu(self) -> None:
         """缩放档位（`39` §4.2）：扁屏在 `fit` 下由**高度**定倍率（1020×240 只能 1×），
         画面在宽屏上偏小 —— 人想要的是"**我能自己拧**"，不是我们替他算好。
 
@@ -681,6 +937,7 @@ class ConsoleWindow(QMainWindow):
         选了具体倍率就**锁住**（分辨率变了也按这个倍率重排），点回「适合窗口」才解锁。
         """
         self.btn_zoom = QToolButton()
+        self.btn_zoom.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.btn_zoom.setPopupMode(QToolButton.InstantPopup)
         self.btn_zoom.setToolTip(T.TIP_ZOOM_TIP)
         menu = QMenu(self.btn_zoom)
@@ -692,7 +949,6 @@ class ConsoleWindow(QMainWindow):
             menu.addAction(a)
             self.zoom_actions[label] = a
         self.btn_zoom.setMenu(menu)
-        tb.addWidget(self.btn_zoom)
         self._refresh_zoom_button()
 
     def _refresh_zoom_button(self) -> None:
@@ -714,8 +970,8 @@ class ConsoleWindow(QMainWindow):
             # 否则菜单写着 2×、读数还停在 1×。
             self.lbl_status.setText(self._status_text(self._decision))
 
-    def _build_pack_menu(self, tb) -> None:
-        """「设备」那颗下拉（人点名：「控制台没有切换设备选项」）。
+    def _build_pack_menu(self) -> None:
+        """「固件包」那颗下拉（人点名：「控制台没有切换设备选项」）。
 
         形状抄「缩放」：InstantPopup 的 QToolButton，一台一行、正在管的那台打勾。
         为什么**不做**成每台一颗「起这台」（另一条候选）：那颗键把"选目标"和"动手"合成一步，
@@ -723,12 +979,12 @@ class ConsoleWindow(QMainWindow):
         选择留在这里，执行还是「启动」那颗（它是灰的时候自己会说为什么）。
         """
         self.btn_pack = QToolButton()
+        self.btn_pack.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.btn_pack.setPopupMode(QToolButton.InstantPopup)
-        self.btn_pack.setToolTip(TOOLTIPS[T.TB_DEVICE_BTN])
+        self.btn_pack.setToolTip(TOOLTIPS[T.TB_PACK_BTN])
         self.pack_menu = QMenu(self.btn_pack)
         self.btn_pack.setMenu(self.pack_menu)
         self._pack_menu_sig: Optional[tuple] = None
-        tb.addWidget(self.btn_pack)
         self._refresh_pack_menu()
 
     def _refresh_pack_menu(self) -> None:
@@ -785,8 +1041,7 @@ class ConsoleWindow(QMainWindow):
         同意之后**只做关机这一步，不自动起机** —— 起机要 3~6 分钟，那是人的决定（#71）。
         """
         cur = harness.current_pack() or self.pack or "?"
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Question)
+        box = self._dialog_box(QMessageBox.Question)
         box.setWindowTitle(T.dlg_switch_title(name))
         box.setText(T.dlg_switch_question(cur, name))
         box.setInformativeText(
@@ -840,11 +1095,10 @@ class ConsoleWindow(QMainWindow):
             self._note(T.machine_apply_note(name))
         self._kick_probe()
 
-    def _tb_action(self, tb, text, slot, checkable=False) -> QAction:
+    def _tb_action(self, text, slot, checkable=False) -> QAction:
         a = QAction(text, self, checkable=checkable)
         a.setToolTip(TOOLTIPS.get(text.split()[0], ""))
         a.triggered.connect(slot)
-        tb.addAction(a)
         return a
 
     def _build_status(self) -> None:
@@ -856,48 +1110,9 @@ class ConsoleWindow(QMainWindow):
         self.setStatusBar(bar)
 
     def _build_drawer(self) -> None:
+        """U4a 1.5：顶部杂物区整块删除，右侧栏顶部直接是标签页。"""
         lay = QVBoxLayout(self.drawer)
         lay.setContentsMargins(0, 0, 0, 0)
-        # `39` §2 #7：原工具条上的「手动刷新」删掉（200 ms 轮询正常时它永远不需要按，
-        # 它的存在反而在说"画面可能不可信"），换成抽屉顶上这颗开关：
-        # 暂停 = 停下来看一帧；继续 = 立刻补一帧（#29/#53 那个"绕开节奏取一帧"的能力没丢）。
-        # **两行排**：抽屉最窄 300 px，三个控件挤一行会各自被截断（真窗口实测过）。
-        head = QWidget()
-        head_lay = QVBoxLayout(head)
-        head_lay.setContentsMargins(10, 6, 10, 4)
-        head_lay.setSpacing(4)
-        row1 = QHBoxLayout()
-        self.chk_pause = QCheckBox(T.TB_PAUSE_LABEL)
-        self.chk_pause.setToolTip(TOOLTIPS[T.TB_PAUSE_LABEL])
-        self.chk_pause.toggled.connect(self._pause_toggled)
-        row1.addWidget(self.chk_pause)
-        # 启动前选项：扫描翻译的预加载开关。只影响**下一次冷启动**，所以放在抽屉顶上
-        # 与设备操作同一排，而不是混进「配置」页（那里是显示/输入参数）。
-        self.chk_scan = QCheckBox(T.TB_SCAN_LABEL)
-        self.chk_scan.setToolTip(TOOLTIPS[T.TB_SCAN_BTN])
-        self.chk_scan.setChecked(harness.scan_enabled())
-        self.chk_scan.toggled.connect(self._scan_toggled)
-        row1.addWidget(self.chk_scan)
-        row1.addStretch(1)
-        head_lay.addLayout(row1)
-
-        row2 = QHBoxLayout()
-        row2.setSpacing(6)
-        # 「立即断电」：底层现象是"拔插头"（`dpctl down --force`），不进主区（#71）。
-        self.btn_cut = QPushButton(T.TB_CUT_BTN)
-        self.btn_cut.setToolTip(T.TIP_CUT_TIP)
-        set_kind(self.btn_cut, "danger")
-        self.btn_cut.clicked.connect(self._cut_clicked)
-        row2.addWidget(self.btn_cut)
-        # `--fresh` 的入口只放这里、且**必须**二次确认（决策 #15/#71）：它抹的是这一台的
-        # `vm/state-<包>.img`（最大 8 GiB），不可逆。机身跑着时禁用（盘在用）。
-        self.btn_fresh = QPushButton(T.TB_FRESH_BTN)
-        self.btn_fresh.setToolTip(T.TIP_FRESH_TIP)
-        self.btn_fresh.clicked.connect(self._fresh_clicked)
-        row2.addWidget(self.btn_fresh)
-        row2.addStretch(1)
-        head_lay.addLayout(row2)
-        lay.addWidget(head)
         self.tabs = QTabWidget()
         self.serial = self._log_pane()
         self.serial.setMaximumBlockCount(4000)
@@ -1370,6 +1585,18 @@ class ConsoleWindow(QMainWindow):
         self.machlog = self._log_pane(
             T.MACHINE_LOG_PLACEHOLDER)
         v.addWidget(self.machlog, 1)
+
+        # U4a 1.4：「重建状态盘…」搬到配置页底部的危险操作卡片，启用规则不变。
+        v.addWidget(self._file_label(T.MACHINE_DANGER_LABEL))
+        danger_note = QLabel(T.MACHINE_DANGER_BODY)
+        danger_note.setObjectName("spaceNote")
+        danger_note.setWordWrap(True)
+        v.addWidget(danger_note)
+        self.btn_fresh = QPushButton(T.TB_FRESH_BTN)
+        self.btn_fresh.setToolTip(T.TIP_FRESH_TIP)
+        set_kind(self.btn_fresh, "danger")
+        self.btn_fresh.clicked.connect(self._fresh_clicked)
+        v.addWidget(self.btn_fresh)
         return box
 
     def _machine_note(self, what: str, rc: int, out) -> None:
@@ -1848,9 +2075,8 @@ class ConsoleWindow(QMainWindow):
             self.stack.setCurrentWidget(self.empty)
         self.act_start.setEnabled(self._can_start(dec))
         running = dec.view not in (R.VIEW_VM_DOWN, R.VIEW_NO_PACK)
-        if hasattr(self, "toolbar"):
-            set_kind(self.toolbar.widgetForAction(self.act_start),
-                     "secondary" if running else "primary")
+        if hasattr(self, "btn_start"):
+            set_kind(self.btn_start, "secondary" if running else "primary")
         st_fast = harness.fast_status(self.pack)
         self.act_fast.setEnabled(bool(st_fast.get("ready")) and self._can_start(dec))
         self.act_fast.setToolTip(
@@ -2222,8 +2448,7 @@ class ConsoleWindow(QMainWindow):
         if not pack:
             self._note(T.STATUS_SELECT_PACK_LOG)
             return
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Question)
+        box = self._dialog_box(QMessageBox.Question)
         box.setWindowTitle(T.DLG_SAVE_TITLE)
         box.setText(T.DLG_SAVE_PROMPT_LABEL)
         box.setInformativeText(
@@ -2287,10 +2512,16 @@ class ConsoleWindow(QMainWindow):
         threading.Thread(target=self._fresh_work, args=(pack,),
                          daemon=True).start()
 
+    def _dialog_box(self, icon) -> QMessageBox:
+        """统一的消息框外形：0.3 要求逻辑 480 px 最小宽度，避免「丢失」被折行拆开。"""
+        box = QMessageBox(self)
+        box.setIcon(icon)
+        box.setMinimumWidth(DIALOG_MIN_WIDTH)
+        return box
+
     def _confirm_fresh(self, pack: str, path: str, size: int) -> bool:
         """重建确认框；默认键是「取消」。测试可替换本方法。"""
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Warning)
+        box = self._dialog_box(QMessageBox.Warning)
         box.setWindowTitle(T.DLG_FRESH_TITLE)
         box.setText(T.dlg_fresh_question(pack))
         box.setInformativeText(fresh_warning_text(pack, path, size))
@@ -2304,8 +2535,7 @@ class ConsoleWindow(QMainWindow):
     def _ask_choice(self, title: str, body: str, choices: tuple,
                     default: int = 1) -> str:
         """可注入的选择框：返回选中的按钮文本；默认键为 `choices[default]`。"""
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Warning)
+        box = self._dialog_box(QMessageBox.Warning)
         box.setWindowTitle(title)
         box.setText(body)
         buttons = [box.addButton(choices[0], QMessageBox.DestructiveRole)]
@@ -2683,6 +2913,9 @@ class ConsoleWindow(QMainWindow):
         在那个事件里把基线校正成实际值；此后尺寸再变才算用户拖的。
         """
         super().resizeEvent(event)
+        if hasattr(self, "toolbar"):
+            # 1.7：放到事件循环末尾做，避免在 resize 里再触发一次 resize（重入）。
+            QTimer.singleShot(0, self._update_overflow)
         w, h = self.width(), self.height()
         if self._expect_resize:
             self._expect_resize = False
@@ -2697,6 +2930,14 @@ class ConsoleWindow(QMainWindow):
         log.debug(LOG_FRAME_SIZE_MISMATCH,
                   w, h, sw, sh, RESIZE_TOLERANCE_PX)
         self._user_sized = True
+
+    def showEvent(self, event) -> None:                            # noqa: N802
+        """首次显示后工具条才有真实宽度，溢出「⋯」要在那一刻再算一次。"""
+        super().showEvent(event)
+        if hasattr(self, "toolbar"):
+            QTimer.singleShot(0, self._update_overflow)
+            # 第一趟可能量到还没套上皮肤的宽度；布局稳定后再算一次（1.7 重入保护不变）。
+            QTimer.singleShot(150, self._update_overflow)
 
     # ------------------------------------------------------------------ #
     # 输入（单点；滚轮 → 一次整屏 swipe 由 canvas 的按钮位表达，决策 #9；

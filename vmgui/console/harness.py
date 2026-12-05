@@ -586,11 +586,11 @@ def state_image(pack: Optional[str]) -> tuple[str, int]:
 
 
 def format_size(n: int) -> str:
-    """字节 → 人读得懂的一行（MiB / GiB）。弹窗与日志共用同一份口径。"""
+    """字节 → 人读得懂的一行（MiB / GiB）；数 + 单位之间用不换行空格（U4a 0.3）。"""
     if n <= 0:
         return T.STATUS_NO_STATE_IMAGE_STATE
     mib = n / (1024 * 1024)
-    return f"{mib / 1024:.1f} GiB" if mib >= 1024 else f"{mib:.0f} MiB"
+    return f"{mib / 1024:.1f}\u00a0GiB" if mib >= 1024 else f"{mib:.0f}\u00a0MiB"
 
 
 BACKUP_MARGIN = 64 * 1024 * 1024

@@ -11,7 +11,6 @@ HERE = Path(__file__).resolve().parent
 TEXTS = HERE.parent / "console" / "texts.py"
 ALLOW = HERE / "texts_lint_allow.txt"
 
-
 def _names_by_line():
     tree = ast.parse(TEXTS.read_text(encoding="utf-8"))
     out = {}
@@ -72,6 +71,32 @@ class TestNewRules(unittest.TestCase):
     def test_colloquial_verb(self):
         self.assertIn("口语动词", self.rule("正文", "接管会关掉那个实例"))
         self.assertIn("口语动词", self.rule("正文", "这一步别整"))
+
+    # U4a 0.2：「整」只按动词用法报，整机/整屏/整盘是名词组合，不该误伤。
+    def test_zheng_nouns_are_not_colloquial(self):
+        for text in ("整机模式", "整屏刷新", "整盘复制"):
+            self.assertNotIn("口语动词", self.rule("正文", text), text)
+
+    def test_zheng_verb_forms_are_colloquial(self):
+        for text in ("把这一页整一下", "整成两段", "整好了"):
+            self.assertIn("口语动词", self.rule("正文", text), text)
+
+    # U4a 0.1：指固件包时不许用「设备」，单独一颗按钮也算。
+    def test_device_alone_is_flagged(self):
+        self.assertIn("指固件包时的设备", self.rule("按钮", "设备"))
+        self.assertIn("指固件包时的设备", self.rule("按钮", "设备 p5"))
+
+
+class TestPackTerminology(unittest.TestCase):
+    """U4a 0.1：工具条那颗下拉的文案与常量名一起改。"""
+
+    def test_pack_button_constant(self):
+        from vmgui.console import texts as T
+        self.assertEqual(T.TB_PACK_BTN, "固件包")
+
+    def test_selected_pack_text(self):
+        from vmgui.console import texts as T
+        self.assertEqual(T.machine_pack_selected("p5"), "固件包 p5")
 
 
 if __name__ == "__main__":

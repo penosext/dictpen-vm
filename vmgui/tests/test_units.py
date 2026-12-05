@@ -238,7 +238,7 @@ class TestConsoleWindow(unittest.TestCase):
         from vmgui.console.window import fresh_warning_text
         txt = fresh_warning_text("a6pro", r"D:\download\vm\vm\state-a6pro.img", 512 * 1024 * 1024)
         self.assertIn("state-a6pro.img", txt)
-        self.assertIn("512 MiB", txt)
+        self.assertIn("512\u00a0MiB", txt)
         self.assertIn("状态盘", txt)
         self.assertIn("只影响该固件包", txt)
         self.assertIn("空间不足", txt)
@@ -247,8 +247,8 @@ class TestConsoleWindow(unittest.TestCase):
         # 非整 GiB 的盘也要有人读得懂的大小
         from vmgui.console.harness import format_size, state_image
         self.assertEqual(format_size(0), "还没有状态盘")
-        self.assertEqual(format_size(4 * 1024 ** 3), "4.0 GiB")
-        self.assertEqual(format_size(512 * 1024 ** 2), "512 MiB")
+        self.assertEqual(format_size(4 * 1024 ** 3), "4.0\u00a0GiB")
+        self.assertEqual(format_size(512 * 1024 ** 2), "512\u00a0MiB")
         self.assertEqual(state_image("__no_such_pack__")[1], 0)
 
     def test_disk_full_note_separates_space_from_stability(self):
@@ -473,14 +473,14 @@ class TestConsoleWindow(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "packs_state", saved_packs)
         win._started_at = time.time() - 3600         # 控制台开了一小时
 
-        self.assertEqual(win._uptime_token({"uptime": "1883.98"}, True), "31 分")
+        self.assertEqual(win._uptime_token({"uptime": "1883.98"}, True), "31\u00a0分")
         self.assertEqual(win._uptime_token({"state": "20%"}, True), "未知")
         self.assertEqual(win._uptime_token({}, False), "—")
 
         win._probe = Probe(values={"state": "20%", "core": "5"}, channel="ssh")
         text = win._status_text(R.Decision())
         self.assertIn("运行 未知", text)
-        self.assertNotIn("运行 60 分", text)          # 借来的那个数一旦回来就是说谎
+        self.assertNotIn("运行 60\u00a0分", text)          # 借来的那个数一旦回来就是说谎
         self.assertIn("客机 uptime", win.lbl_status.toolTip())
 
     def test_status_bar_has_three_states_per_probe_field(self):
@@ -510,7 +510,7 @@ class TestConsoleWindow(unittest.TestCase):
         self.assertIn("corefile 目录 暂无数据", text)
         self.assertIn("触摸输入 暂无数据", text)
         self.assertNotIn("触摸输入 未打开", text)                 # "不知道"不许冒充结论
-        self.assertIn("运行 1 分", text)                    # 带回来的那个字段照常用
+        self.assertIn("运行 1\u00a0分", text)                    # 带回来的那个字段照常用
 
         win._probe = Probe(values={"holder": "", "state": "20%", "core": "5",
                                    "uptime": "100.0"}, channel="ssh")
@@ -950,7 +950,7 @@ class TestConsoleWindow(unittest.TestCase):
                        "smp_src": "runtime 默认", "disk_mib": 1024, "pack": "x6pro"}
         win._m_live = {"mem_mib": 2925, "cpu": 2, "fs_mib": 487}
         win._render_machine()
-        self.assertEqual(win.lbl_mem.text(), "下次 3G（machine.toml）｜客机看到 2.86 GiB")
+        self.assertEqual(win.lbl_mem.text(), "下次 3G（machine.toml）｜客机看到 2.86\u00a0GiB")
         self.assertEqual(win.lbl_smp.text(), "下次 2（runtime 默认）｜客机看到 2 个")
 
     def test_machine_page_stops_promise_when_the_vm_is_down(self):
@@ -1117,9 +1117,9 @@ class TestFileTransfer(unittest.TestCase):
         """
         from vmgui.console.window import _size_text, space_note
         self.assertEqual(_size_text(0), "0 B")
-        self.assertEqual(_size_text(381 * 1024 ** 2), "381.0 MiB")
-        self.assertEqual(_size_text(4 * 1024 ** 3), "4.0 GiB")
-        self.assertIn("还剩 380.8 MiB", space_note("/userdata", 399319040))  # a6pro 真机那个数
+        self.assertEqual(_size_text(381 * 1024 ** 2), "381.0\u00a0MiB")
+        self.assertEqual(_size_text(4 * 1024 ** 3), "4.0\u00a0GiB")
+        self.assertIn("还剩 380.8\u00a0MiB", space_note("/userdata", 399319040))  # a6pro 真机那个数
         self.assertIn("暂无数据", space_note("/userdata", None))
         self.assertIn("暂无数据", space_note("/userdata", -1))
 
@@ -1763,7 +1763,7 @@ class TestPackSwitcher(unittest.TestCase):
         """#28 的老规矩在新入口上的形状：**缺镜像的那台在菜单里就选不动**，不是点了才报错。"""
         win = self._window()
         self._feed(win)
-        self.assertEqual(win.btn_pack.text(), "设备 x6pro")
+        self.assertEqual(win.btn_pack.text(), "固件包 x6pro")
         labels = self._labels(win)
         self.assertIn(("x6pro  960x480", True, True), labels)
         self.assertIn(("x7  960x266", True, False), labels)
@@ -2240,7 +2240,12 @@ def _make_box(picked):
             self.title = ""
             self.informative = ""
             self.buttons = []
+            self.minimum_width = 0
             type(self).instances.append(self)
+
+        def setMinimumWidth(self, px):                            # noqa: N802
+            self.minimum_width = px
+            type(self).minimum_width = px
 
         def setIcon(self, *_a):                                   # noqa: N802
             pass
