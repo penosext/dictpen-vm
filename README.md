@@ -4,6 +4,14 @@
 框架本身不含固件：一台机器会变的东西全在 `packs/<名字>/` 里，启动时用 `--pack` 选一台。
 仓库自带十个包：**a6pro / a7p / a7pro / p5 / s6pro / s7pro / x3s342 / x5pro / x6pro / x7**。
 
+## 最新发行版 1.5.0
+
+1.5.0 为十款机型提供可选的 **bwrap 精简直启**。默认仍使用常规 bwrap。使用发行包时可在控制台选择「启动小程序」→「bwrap 精简直启（实验）」，也可按发行说明使用 CLI。精简直启代码位于 `feature/bwrap-direct-init` 分支。
+
+- [GitHub Release](https://github.com/penosext/dictpen-vm/releases/tag/1.5.0)
+- [下载 ZIP（约 122 MiB）](https://github.com/penosext/dictpen-vm/releases/download/1.5.0/dictpen-vm-1.5.0.zip) · [SHA-256 校验文件](https://github.com/penosext/dictpen-vm/releases/download/1.5.0/dictpen-vm-1.5.0.zip.sha256)
+- [使用说明与逐机验收记录](https://github.com/penosext/dictpen-vm/blob/feature/bwrap-direct-init/docs/%E5%8F%91%E5%B8%83%E8%AF%B4%E6%98%8E.md)
+
 ## 最快上手
 
 **第一次用，先下载**（之后每次只要第 4 步）。`bootstrap.py` 下的是 QEMU、通用内核与
