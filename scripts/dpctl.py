@@ -2743,7 +2743,7 @@ def main():
     p = sub.add_parser("up", help="start the VM (GUI + persistent state disk)")
     p.add_argument("--mode", choices=["system", "miniapp", "bwrap"], default="system",
                    help="system 启动整机（默认），bwrap 启动固件首页，miniapp 安装并打开指定小程序")
-    p.add_argument("--direct-init", metavar="DIR", help="S6 Pro、A6 Pro、A7 Pro、A7P、P5、X3S342、X5 Pro、X6 Pro 或 X7 bwrap 使用目录中的 Debian amd64 内核和 initramfs")
+    p.add_argument("--direct-init", metavar="DIR", help="S6 Pro、A6 Pro、A7 Pro、A7P、P5、X3S342、X5 Pro、X6 Pro、X7 或 S7 Pro bwrap 使用目录中的 Debian amd64 内核和 initramfs")
     p.add_argument("--reuse", action="store_true", help="复用打开的同机型 bwrap 小程序会话")
     p.add_argument("--amr", metavar="FILE", help="miniapp 或 bwrap 模式要启动的 .amr 文件")
     p.add_argument("--runtime-dir", metavar="DIR",
