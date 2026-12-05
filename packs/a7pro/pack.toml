@@ -66,6 +66,8 @@ touch_paths = ["/dev/input/by-path/axs_ts"]
 # 整机在首阶段结束后由 S21mountall 调用这个通知脚本。
 amr_boot_notify = "/usr/bin/notify_APP_run_2nd.sh"
 # 固件启动页最后会再次打开桌面；在此之前启动的前台小程序会被盖住。
+# 精简环境直接进入桌面，仍须等待调试 socket 就绪。
+direct_amr_home_ready_log = "PageLifecycle->onStart:_app->getNickName()=桌面. _pageName=index."
 amr_home_ready_log = "PageLifecycle->onNewOptions:_app->getNickName()=桌面. _pageName=index."
 # tslib 经 KMS 适配层查询 FIFO 的屏幕坐标范围，然后读取 ARM 输入事件。
 amr_touch_fifo = true

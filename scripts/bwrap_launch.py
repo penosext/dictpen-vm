@@ -200,14 +200,14 @@ def appliance_lock(cache):
         yield
 
 
-DIRECT_INIT_PACKS = ("s6pro", "a6pro")
+DIRECT_INIT_PACKS = ("s6pro", "a6pro", "a7pro")
 
 
 def launch(dp, pack, headless, amr=None, reuse=False, direct_init=None):
     if direct_init and reuse:
         raise ValueError("精简直启不支持 --reuse，请单独启动一个会话")
     if direct_init and (pack.name not in DIRECT_INIT_PACKS or not amr):
-        raise ValueError("精简直启目前仅支持 S6 Pro、A6 Pro 的内置 AMR 会话")
+        raise ValueError("精简直启目前仅支持 S6 Pro、A6 Pro、A7 Pro 的内置 AMR 会话")
     if reuse and amr is None:
         raise ValueError("--reuse 需要 --amr FILE")
     if amr is not None:
@@ -287,6 +287,8 @@ def launch(dp, pack, headless, amr=None, reuse=False, direct_init=None):
                 settings["amr_boot_notify"] = cfg["amr_boot_notify"]
             if cfg.get("amr_home_ready_log"):
                 settings["amr_home_ready_log"] = cfg["amr_home_ready_log"]
+            if direct_init and cfg.get("direct_amr_home_ready_log"):
+                settings["amr_home_ready_log"] = cfg["direct_amr_home_ready_log"]
             if cfg.get("amr_weston_touch"):
                 settings["amr_weston_touch"] = True
             if cfg.get("amr_env"):
