@@ -43,6 +43,7 @@ from ..view.canvas import Canvas
 from . import harness
 from . import texts as T
 from .bwrap_view import BwrapView
+from bwrap_launch import DIRECT_INIT_PACKS
 
 log = vlog.get("console")
 
@@ -2209,7 +2210,7 @@ class ConsoleWindow(QMainWindow):
     def _start_bwrap(self, *, choose_amr=False, reuse=False, direct=False) -> None:
         packs = harness.bwrap_pack_names()
         if direct:
-            packs = [pack for pack in packs if pack == "s6pro"]
+            packs = [pack for pack in packs if pack in DIRECT_INIT_PACKS]
         if not packs:
             self._note(T.STATUS_BWRAP_EMPTY_LOG)
             return

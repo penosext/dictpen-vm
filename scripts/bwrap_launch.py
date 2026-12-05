@@ -200,11 +200,14 @@ def appliance_lock(cache):
         yield
 
 
+DIRECT_INIT_PACKS = ("s6pro", "a6pro")
+
+
 def launch(dp, pack, headless, amr=None, reuse=False, direct_init=None):
     if direct_init and reuse:
         raise ValueError("精简直启不支持 --reuse，请单独启动一个会话")
-    if direct_init and (pack.name != "s6pro" or not amr):
-        raise ValueError("精简直启目前仅支持 S6 Pro 的内置 AMR 会话")
+    if direct_init and (pack.name not in DIRECT_INIT_PACKS or not amr):
+        raise ValueError("精简直启目前仅支持 S6 Pro、A6 Pro 的内置 AMR 会话")
     if reuse and amr is None:
         raise ValueError("--reuse 需要 --amr FILE")
     if amr is not None:
