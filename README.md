@@ -6,15 +6,22 @@
 
 ## 最快上手
 
-解压发行包，在项目目录运行以下命令。控制台打开后，选择「启动」并选机型。
+解压发行包，在项目目录安装依赖。
 
 ```sh
 python scripts/bootstrap.py
 python -m pip install -r requirements.txt
-python scripts/dpctl.py console
 ```
 
 固件镜像需要单独准备。多数机型可由 `bootstrap.py` 下载，X6 Pro 和 X7 按说明手动提取。只检查依赖可运行 `python scripts/bootstrap.py --check`。[镜像与安装说明](docs/发布说明.md#3-镜像下载与命名) · [Linux 宿主说明](docs/Linux使用说明.md)
+
+## 打开控制台
+
+- **Windows**：双击项目根目录的 `vm-console.cmd`，或在 PowerShell 运行 `.\vm-console.cmd`。
+- **Linux**：在项目根目录运行 `sh ./vm-console.sh`。
+- **Python 命令**：运行 `python scripts/dpctl.py console`。若系统的 Python 3 命令叫 `python3`，使用 `python3 scripts/dpctl.py console`。
+
+控制台打开后，点工具栏的「启动」并选择机型，即可启动整机。
 
 ## 启动方式
 
