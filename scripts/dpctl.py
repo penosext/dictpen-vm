@@ -1469,6 +1469,10 @@ exec sh ./run-amr.sh "$amr" "$@"
 
 
 def cmd_up(args):
+    direct_init = getattr(args, "direct_init", None)
+    if direct_init and args.mode != "bwrap":
+        print("dpctl: --direct-init 需要 --mode bwrap。", file=sys.stderr)
+        return 2
     reuse = getattr(args, "reuse", False)
     if reuse and (args.mode != "bwrap" or not args.amr):
         print("dpctl: --reuse 需要 --mode bwrap --amr FILE。", file=sys.stderr)
@@ -1482,7 +1486,7 @@ def cmd_up(args):
             return 2
         try:
             pack = packlib.pick_pack(args.pack or current_pack_name())
-            return bwrap_launch.launch(sys.modules[__name__], pack, args.headless or args.display == "none", amr=args.amr, reuse=reuse)
+            return bwrap_launch.launch(sys.modules[__name__], pack, args.headless or args.display == "none", amr=args.amr, reuse=reuse, direct_init=direct_init)
         except (PackError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"dpctl: {exc}", file=sys.stderr)
             return 2
@@ -2739,6 +2743,7 @@ def main():
     p = sub.add_parser("up", help="start the VM (GUI + persistent state disk)")
     p.add_argument("--mode", choices=["system", "miniapp", "bwrap"], default="system",
                    help="system 启动整机（默认），bwrap 启动固件首页，miniapp 安装并打开指定小程序")
+    p.add_argument("--direct-init", metavar="DIR", help="S6 Pro、A6 Pro、A7 Pro、A7P、P5、X3S342、X5 Pro、X6 Pro、X7 或 S7 Pro bwrap 使用目录中的 Debian amd64 内核和 initramfs")
     p.add_argument("--reuse", action="store_true", help="复用打开的同机型 bwrap 小程序会话")
     p.add_argument("--amr", metavar="FILE", help="miniapp 或 bwrap 模式要启动的 .amr 文件")
     p.add_argument("--runtime-dir", metavar="DIR",

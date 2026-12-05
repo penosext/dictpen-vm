@@ -6,11 +6,11 @@
 
 ## 最新发行版 1.5.0
 
-1.5.0 为十款机型提供可选的 **bwrap 精简直启**。默认仍使用常规 bwrap。使用发行包时可在控制台选择「启动小程序」→「bwrap 精简直启（实验）」，也可按发行说明使用 CLI。精简直启代码位于 `feature/bwrap-direct-init` 分支。
+1.5.0 为十款机型提供可选的 **bwrap 精简直启**。默认仍使用常规 bwrap。使用发行包时可在控制台选择「启动小程序」→「bwrap 精简直启（实验）」，也可按发行说明使用 CLI。
 
 - [GitHub Release](https://github.com/penosext/dictpen-vm/releases/tag/1.5.0)
 - [下载 ZIP（约 122 MiB）](https://github.com/penosext/dictpen-vm/releases/download/1.5.0/dictpen-vm-1.5.0.zip) · [SHA-256 校验文件](https://github.com/penosext/dictpen-vm/releases/download/1.5.0/dictpen-vm-1.5.0.zip.sha256)
-- [使用说明与逐机验收记录](https://github.com/penosext/dictpen-vm/blob/feature/bwrap-direct-init/docs/%E5%8F%91%E5%B8%83%E8%AF%B4%E6%98%8E.md)
+- [使用说明与逐机验收记录](docs/发布说明.md)
 
 ## 最快上手
 
@@ -87,6 +87,18 @@ python scripts/dpctl.py up --mode bwrap --pack s6pro --reuse --amr packs/s6pro/p
 十台机型均已验证单包启动。连续换包使用同一套实现，目前固件实测覆盖 S6 Pro。AMR 的原生库和框架模块须与机型匹配，即使 appid 相同也可能需要不同的平台版本。例如仓库 `amrs/8001650599023931.amr` 带有 arm-pear 库，S6 Pro 应使用上例中的 arm-plum 版本。
 
 P5、X3S342、X6 Pro 首次使用内置 AMR 时会安装 Weston 10 开发依赖并编译触摸模块，后续复用缓存。二阶段启动与触摸适配详见各机型开发记录。[A6 Pro](packs/a6pro/README.md) · [A7 Pro](packs/a7pro/README.md) · [S7 Pro](packs/s7pro/README.md) · [X7](packs/x7/README.md)
+
+#### 精简直启（实验选项）
+
+先成功运行一次所选机型的常规内置 AMR 会话并退出，让 Debian 辅助盘缓存运行依赖。从同一辅助盘的 `/boot` 导出对应版本的 `vmlinuz-*-amd64` 和 `initrd.img-*-amd64`，放入单独的本地目录。可在 Linux 上只读挂载辅助盘的根分区后复制这两个文件，一个目录保留一组版本。
+
+```powershell
+python scripts/dpctl.py up --mode bwrap --pack s6pro --direct-init vm/bwrap/cold-init-s6 --amr packs/s6pro/patches/presetpkgs/8080272425914438.amr
+```
+
+控制台可从「启动小程序」选择「bwrap 精简直启（实验）」，再选择 S6 Pro、A6 Pro、A7 Pro、A7P、P5、X3S342、X5 Pro、X6 Pro、X7 或 S7 Pro，再选兼容 AMR 和上述目录。
+
+加上 `--direct-init` 后，QEMU 直接加载内核和附带专用入口的 initramfs，挂载原 Debian 辅助盘后运行现有 bwrap 启动脚本。该入口不启动常规 Debian 网络和系统服务，依赖须提前通过常规启动准备好。此实验选项用于单包会话。关窗后辅助机退出。省略参数即可使用常规引导。
 
 ### 小程序启动模式
 

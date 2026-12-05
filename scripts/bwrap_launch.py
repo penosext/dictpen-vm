@@ -77,7 +77,7 @@ def prepare_image(cache, console=None):
     return image
 
 
-def serial_console(channel, log):
+def serial_console(channel, log, direct=False):
     buf = b""
     logged_in = False
     launched = False
@@ -89,6 +89,8 @@ def serial_console(channel, log):
         if not chunk:
             return
         log.write(chunk)
+        if direct:
+            continue
         buf = (buf + chunk)[-8192:]
         if not logged_in and b"login:" in buf:
             channel.sendall(b"root\n")
@@ -99,6 +101,31 @@ def serial_console(channel, log):
                              b"tar xf /dev/disk/by-id/virtio-pen-code && bash boot.sh; poweroff\n")
             launched = True
             buf = b""
+
+
+def direct_boot_args(directory, temp):
+    # 在原 Debian initramfs 后追加一个 newc 归档，保留同版本的驱动和工具。
+    kernels = list(directory.glob("vmlinuz-*"))
+    if len(kernels) != 1:
+        raise ValueError("直启目录须包含一份 Debian amd64 vmlinuz-*")
+    kernel, = kernels
+    initrd = directory / kernel.name.replace("vmlinuz-", "initrd.img-", 1)
+    if not kernel.name.endswith("-amd64") or not initrd.is_file():
+        raise ValueError("直启需要配套的 Debian amd64 内核及 initrd.img-*")
+    init = (Path(__file__).with_name("bwrap") / "direct-init.sh").read_bytes().replace(b"\r\n", b"\n")
+    output = temp / "direct.initrd"
+    data = initrd.read_bytes()
+    with output.open("wb") as f:
+        f.write(data)
+        f.write(b"\0" * (-len(data) % 4))
+        for inode, (name, payload, mode) in enumerate(
+                [(b"direct-init", init, 0o100755), (b"TRAILER!!!", b"", 0)], 1):
+            fields = (inode, mode, 0, 0, 1, 0, len(payload), 0, 0, 0, 0, len(name)+1, 0)
+            header = b"070701" + "".join(f"{value:08x}" for value in fields).encode() + name + b"\0"
+            f.write(header + b"\0" * (-len(header) % 4))
+            f.write(payload + b"\0" * (-len(payload) % 4))
+    return ["-kernel", str(kernel), "-initrd", str(output), "-append",
+            "console=ttyS0,115200 rdinit=/direct-init"]
 
 
 def frame_read(stream, size):
@@ -173,7 +200,14 @@ def appliance_lock(cache):
         yield
 
 
-def launch(dp, pack, headless, amr=None, reuse=False):
+DIRECT_INIT_PACKS = ("s6pro", "a6pro", "a7pro", "a7p", "p5", "x3s342", "x5pro", "x6pro", "x7", "s7pro")
+
+
+def launch(dp, pack, headless, amr=None, reuse=False, direct_init=None):
+    if direct_init and reuse:
+        raise ValueError("精简直启不支持 --reuse，请单独启动一个会话")
+    if direct_init and (pack.name not in DIRECT_INIT_PACKS or not amr):
+        raise ValueError("精简直启目前仅支持 S6 Pro、A6 Pro、A7 Pro、A7P、P5、X3S342、X5 Pro、X6 Pro、X7、S7 Pro 的内置 AMR 会话")
     if reuse and amr is None:
         raise ValueError("--reuse 需要 --amr FILE")
     if amr is not None:
@@ -208,6 +242,7 @@ def launch(dp, pack, headless, amr=None, reuse=False):
             return 0
         record.unlink(missing_ok=True)
         temp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=cache)))
+        direct_args = direct_boot_args(Path(direct_init).resolve(), temp) if direct_init else []
         image = prepare_image(cache, console)
         if console and console.closed.is_set():
             return 0
@@ -246,12 +281,14 @@ def launch(dp, pack, headless, amr=None, reuse=False):
                 settings["amr_phase2_event"] = cfg["amr_phase2_event"]
             if cfg.get("amr_preload"):
                 settings["preload"] = cfg["amr_preload"] + settings["preload"]
-            if cfg.get("amr_battery"):
+            if direct_init or cfg.get("amr_battery"):
                 settings["amr_battery"] = True
             if cfg.get("amr_boot_notify"):
                 settings["amr_boot_notify"] = cfg["amr_boot_notify"]
             if cfg.get("amr_home_ready_log"):
                 settings["amr_home_ready_log"] = cfg["amr_home_ready_log"]
+            if direct_init and cfg.get("direct_amr_home_ready_log"):
+                settings["amr_home_ready_log"] = cfg["direct_amr_home_ready_log"]
             if cfg.get("amr_weston_touch"):
                 settings["amr_weston_touch"] = True
             if cfg.get("amr_env"):
@@ -305,6 +342,7 @@ def launch(dp, pack, headless, amr=None, reuse=False):
         cmd = [qemu,"-machine","q35","-accel", "whpx" if os.name=="nt" else "kvm",
                "-accel","tcg","-m","1100","-smp","2","-display","none","-monitor","none",
                "-netdev",network,"-device","virtio-net-pci,netdev=net"]
+        cmd += direct_args
         disks = [
             ("host",system,"qcow2",""),("rom",pack.rootfs,"raw",",readonly=on"),
             ("state",state,"raw",",readonly=on"),("code",code,"raw",",readonly=on"),
@@ -349,7 +387,7 @@ def launch(dp, pack, headless, amr=None, reuse=False):
                         proc.terminate()
                     proc.wait()
                     raise
-            reader = threading.Thread(target=serial_console,args=(channel,log),daemon=True)
+            reader = threading.Thread(target=serial_console,args=(channel, log, True) if direct_init else (channel, log), daemon=True)
             reader.start()
             try:
                 end = time.monotonic()+900

@@ -18,11 +18,13 @@ import bwrap_launch
 class BwrapView(QWidget):
     finished = Signal(int, str)
 
-    def __init__(self, pack, amr, *, reuse=False):
+    def __init__(self, pack, amr, *, reuse=False, direct_init=None):
         super().__init__()
         self.argv = harness.bwrap_console_argv(pack, amr)
         if reuse:
             self.argv.append("--reuse")
+        if direct_init:
+            self.argv.extend(["--direct-init", direct_init])
         self.width_px, self.height_px = harness.panel(pack)
         self.frame_path = None
         self.sequence = None
