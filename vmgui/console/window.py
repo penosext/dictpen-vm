@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFile
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QSizePolicy, QStackedWidget, QStatusBar,
                                QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
-                               QWidgetAction)
+                               QWidgetAction, QFrame, QScrollArea)
 
 from ..backends.base import BUTTON_LEFT, BUTTON_RIGHT
 from ..core import events as ev
@@ -515,6 +515,9 @@ class ConsoleWindow(QMainWindow):
         self._self_size = (0, 0)      # 我们最后一次"打算"的尺寸
         self._expect_resize = False   # 刚请求过 resize：下一个事件是我们的，不是用户的
         self._user_sized = False      # 用户拖过窗口，之后只改画布不改窗口
+        # U4a.1 B3：用户改过高度之后，换包/缩放/帧/侧栏都不许再改高度（宽度仍可跟包走）。
+        self._height_locked = False
+        self._initial_clamped = False     # 首次 show 夹到屏幕可用高度，之后不再替用户决定
         self._refit_next_frame = False  # 换过设备：下一帧按新面板重新套窗口（见 `_on_frame`）
         self._started_at = time.time()
         self._paused = False                              # 「暂停画面」开关
@@ -571,12 +574,16 @@ class ConsoleWindow(QMainWindow):
         self._rate_timer.timeout.connect(self._refresh_rate_label)
         self._rate_timer.start(RATE_TICK_MS)
         QTimer.singleShot(0, self._kick_probe)
+        app = QApplication.instance()
+        if app is not None:
+            app.focusChanged.connect(self._on_focus_changed)
 
     # ------------------------------------------------------------------ #
     # 构建
     # ------------------------------------------------------------------ #
     def _build_chrome(self) -> None:
         self.canvas = Canvas(self.cfg)
+        self.canvas.setMinimumHeight(160)     # U4a.1 B2：画布可缩，但不许缩到看不见
         self.empty = _EmptyPane()
         self.stack = QStackedWidget()
         self.stack.addWidget(self.canvas)
@@ -1110,20 +1117,30 @@ class ConsoleWindow(QMainWindow):
         self.setStatusBar(bar)
 
     def _build_drawer(self) -> None:
-        """U4a 1.5：顶部杂物区整块删除，右侧栏顶部直接是标签页。"""
+        """U4a 1.5：顶部杂物区整块删除，右侧栏顶部直接是标签页。
+
+        U4a.1 B2：每页再包一层 QScrollArea —— 页面内容再长也不许撑高窗口最小高度。
+        """
         lay = QVBoxLayout(self.drawer)
         lay.setContentsMargins(0, 0, 0, 0)
         self.tabs = QTabWidget()
         self.serial = self._log_pane()
         self.serial.setMaximumBlockCount(4000)
-        self.tabs.addTab(self.serial, T.TB_TAB_SERIAL_LABEL)
+        self.serial_page = self._scroll_page(self.serial)
+        self.tabs.addTab(self.serial_page, T.TB_TAB_SERIAL_LABEL)
         self.applog = self._build_applog()
-        self.tabs.addTab(self.applog, T.TB_TAB_APP_LABEL)
-        self.tabs.addTab(self._build_shell(), T.TB_TAB_CMD_LABEL)
-        self.tabs.addTab(self._build_files(), T.TB_TAB_FILE_LABEL)
-        self.tabs.addTab(self._build_machine(), T.TB_TAB_MACHINE_LABEL)
-        self.tabs.addTab(self._build_bt(), T.TB_TAB_BT_LABEL)
-        self.tabs.addTab(self._build_snd(), T.TB_TAB_SOUND_LABEL)
+        self.applog_page = self._scroll_page(self.applog)
+        self.tabs.addTab(self.applog_page, T.TB_TAB_APP_LABEL)
+        self.shell_page = self._scroll_page(self._build_shell())
+        self.tabs.addTab(self.shell_page, T.TB_TAB_CMD_LABEL)
+        self.files_page = self._scroll_page(self._build_files())
+        self.tabs.addTab(self.files_page, T.TB_TAB_FILE_LABEL)
+        self.machine_page = self._scroll_page(self._build_machine())
+        self.tabs.addTab(self.machine_page, T.TB_TAB_MACHINE_LABEL)
+        self.bt_page = self._scroll_page(self._build_bt())
+        self.tabs.addTab(self.bt_page, T.TB_TAB_BT_LABEL)
+        self.snd_page = self._scroll_page(self._build_snd())
+        self.tabs.addTab(self.snd_page, T.TB_TAB_SOUND_LABEL)
         self.tabs.setTabToolTip(0, T.TIP_TAB_SERIAL_TIP)
         self.tabs.setTabToolTip(2, T.TIP_TAB_CMD_TIP)
         self.tabs.setTabToolTip(3, T.TIP_TAB_FILE_TIP)
@@ -1508,7 +1525,7 @@ class ConsoleWindow(QMainWindow):
         （控制台不复算一遍，否则就是第二个真相 —— Q49/Q62 那一族）。
         """
         box = QWidget()
-        self.machine_page = box
+        self._machine_body = box
         v = QVBoxLayout(box)
         v.setContentsMargins(10, 8, 10, 8)
         v.setSpacing(4)
@@ -1990,10 +2007,35 @@ class ConsoleWindow(QMainWindow):
     @staticmethod
     def _log_pane(placeholder: str = "") -> QPlainTextEdit:
         w = QPlainTextEdit()
+        w.setObjectName("pageLog")       # QSS 里给它 min-height 120（setMinimumHeight 会被 QSS 覆盖）
         w.setReadOnly(True)
+        w.setMinimumHeight(120)          # U4a.1 B2：日志可缩，但留一小块可读区
         if placeholder:
             w.setPlainText(placeholder)
         return w
+
+    def _scroll_page(self, page: QWidget) -> QScrollArea:
+        """把标签页内容包进滚动区：页面再高也不撑窗口，横向不出滚动条。"""
+        area = QScrollArea()
+        area.setObjectName("pageScroll")
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        # 容器本身不接焦点：Tab 直接走到页面里的控件，别在滚动区上停一下。
+        area.setFocusPolicy(Qt.NoFocus)
+        area.setWidget(page)
+        return area
+
+    def _on_focus_changed(self, _old, new) -> None:
+        """Tab 到滚动区里的控件时，把它滚到可见（B2/B4）。"""
+        if new is None:
+            return
+        parent = new.parentWidget()
+        while parent is not None and not isinstance(parent, QScrollArea):
+            parent = parent.parentWidget()
+        if isinstance(parent, QScrollArea):
+            parent.ensureWidgetVisible(new, 8, 8)
 
     def _toggle_drawer(self, on: bool) -> None:
         self._drawer_open = bool(on)
@@ -2734,7 +2776,7 @@ class ConsoleWindow(QMainWindow):
         if not self._drawer_open:
             self._toggle_drawer(True)
             self.act_drawer.setChecked(True)
-        self.tabs.setCurrentWidget(self.serial)
+        self.tabs.setCurrentWidget(self.serial_page)
 
     def _open_packs(self) -> None:
         path = os.path.join(harness.ROOT, "packs")
@@ -2891,7 +2933,11 @@ class ConsoleWindow(QMainWindow):
         scr = self.screen()
         if scr is not None:                        # 别开出一个比屏还大的窗口
             geo = scr.availableGeometry()
-            w, h = min(w, geo.width()), min(h, geo.height())
+            w = min(w, geo.width())
+            if not self._height_locked:
+                h = min(h, geo.height())
+        if self._height_locked:
+            h = self.height()                      # 用户定过高度：只按包改宽度
         if (w, h) == (self.width(), self.height()):
             return                          # 尺寸已经一致：不请求，也不会来事件
         self._self_size = (w, h)
@@ -2930,6 +2976,8 @@ class ConsoleWindow(QMainWindow):
         log.debug(LOG_FRAME_SIZE_MISMATCH,
                   w, h, sw, sh, RESIZE_TOLERANCE_PX)
         self._user_sized = True
+        if abs(h - sh) > RESIZE_TOLERANCE_PX:
+            self._height_locked = True      # 用户自己定了高度，之后任何自动逻辑都不许改
 
     def showEvent(self, event) -> None:                            # noqa: N802
         """首次显示后工具条才有真实宽度，溢出「⋯」要在那一刻再算一次。"""
@@ -2938,6 +2986,23 @@ class ConsoleWindow(QMainWindow):
             QTimer.singleShot(0, self._update_overflow)
             # 第一趟可能量到还没套上皮肤的宽度；布局稳定后再算一次（1.7 重入保护不变）。
             QTimer.singleShot(150, self._update_overflow)
+        if not self._initial_clamped:
+            self._initial_clamped = True
+            self._clamp_to_screen()
+
+    def _clamp_to_screen(self) -> None:
+        """第一次显示时若比屏幕可用高度还高，先夹到可用高度（B3）。"""
+        scr = self.screen()
+        if scr is None:
+            return
+        avail = scr.availableGeometry().height()
+        if self.height() <= avail:
+            return
+        floor = self.minimumSizeHint().height()
+        h = max(floor, avail)
+        self._expect_resize = True
+        self._self_size = (self.width(), h)
+        self.resize(self.width(), h)
 
     # ------------------------------------------------------------------ #
     # 输入（单点；滚轮 → 一次整屏 swipe 由 canvas 的按钮位表达，决策 #9；

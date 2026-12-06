@@ -121,6 +121,8 @@ QPlainTextEdit { background: @bg_sunken; color: @text_code; border: 0;
                  font-family: @mono; font-size: @fs_small; padding: @sp_8;
                  selection-background-color: @selection_bg;
                  selection-color: @selection_text; min-height: @control_min; }
+/* U4a.1 B2：日志页的最小可读区；QSS 的 min-height 优先于 setMinimumHeight */
+QPlainTextEdit#pageLog { min-height: 120px; }
 QLineEdit { background: @bg_sunken; color: @text; border: 2px solid @border_control;
             border-radius: 6px; padding: @sp_8 @sp_12; font-family: @mono;
             font-size: @fs_small; margin: @sp_8; min-height: @control_min; }
@@ -257,6 +259,13 @@ QScrollBar::handle:vertical { background: @scrollbar; border-radius: 5px;
 QScrollBar::handle:vertical:hover { background: @hairline_hi; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+/* U4a.1 B2：横向滚动条也用同一套令牌，别让 QScrollArea 露出白色默认条 */
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }
+QScrollBar::handle:horizontal { background: @scrollbar; border-radius: 5px;
+                                min-width: @sp_24; }
+QScrollBar::handle:horizontal:hover { background: @hairline_hi; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
 QToolTip { background: @bg_tooltip; color: @text; border: 1px solid @hairline;
            padding: @sp_4 @sp_8; }
 QMenu { background: @bg_panel; color: @text; border: 1px solid @hairline;
