@@ -9,89 +9,25 @@ from __future__ import annotations
 
 import os
 import unittest
-from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QFrame, QScrollArea  # noqa: E402
+from PySide6.QtWidgets import QFrame, QScrollArea  # noqa: E402
 
 from vmgui.backends.base import Frame  # noqa: E402
-from vmgui.config import Config  # noqa: E402
-from vmgui.console import harness as H  # noqa: E402
 from vmgui.console import theme  # noqa: E402
-from vmgui.console import window as W  # noqa: E402
-from vmgui.core import probe as P  # noqa: E402
-from vmgui.core import rules as R  # noqa: E402
-from vmgui.core.session import Session  # noqa: E402
+from vmgui.tests.window_base import WindowTestBase  # noqa: E402
 
 MAX_MIN_HEIGHT = 560
 
 
-class Base(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-        cls._old_css = cls.app.styleSheet()
-        cls.app.setStyleSheet(theme.stylesheet())
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.app.setStyleSheet(cls._old_css)
-
-    def setUp(self):
-        self._saved = {n: getattr(H, n) for n in
-                       ("packs_state", "panel", "vm_running", "current_pack",
-                        "fast_status", "state_image", "scan_enabled",
-                        "serial_tail")}
-        H.packs_state = lambda: "fresh"
-        H.panel = lambda pack: (960, 480)
-        H.vm_running = lambda: False
-        H.current_pack = lambda: "p5"
-        H.fast_status = lambda pack: {"ready": False, "pack": pack}
-        H.state_image = lambda pack: ("state-p5.img", 2 * 1024 ** 3)
-        H.scan_enabled = lambda: True
-        H.serial_tail = lambda *a, **k: "Booting Linux...\n"
-        self.addCleanup(self._restore)
-
-    def _restore(self):
-        for name, fn in self._saved.items():
-            setattr(H, name, fn)
-
-    def _window(self, running=False, width=1280, height=860, show=True):
-        cfg = Config.load(cli_overrides={
-            "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
-                           "reconnect": {"enabled": False}},
-            "display": {"frame_poll_ms": 200, "initial_zoom": 0.9}},
-            profiles=[], user_path=os.devnull)
-        win = W.ConsoleWindow(cfg, Session(cfg), "p5")
-        for timer in (win._probe_timer, win._serial_timer, win._rate_timer):
-            timer.stop()
-        win._probe_busy = True
-        win._kick_probe = lambda: None
-        win._packs = [{"name": "p5", "runtime": "rockchip-linux-ext4",
-                       "ready": True, "panel": [960, 480]}]
-        if running:
-            H.vm_running = lambda: True
-            win.canvas.set_frame(Frame(pixels=bytes((40, 60, 90)) * (960 * 480),
-                                       width=960, height=480, stride=960 * 3,
-                                       fmt="rgb888"))
-            win._probe = P.Probe(values={"holder": "1:x", "uptime": "100"},
-                                 channel="ssh")
-            win._apply_decision(R.Decision(R.VIEW_NONE))
-        else:
-            win.canvas.clear()
-            win._apply_decision(R.Decision(R.VIEW_VM_DOWN))
-        win.resize(width, height)
-        if show:
-            win.show()
-            win.activateWindow()
-            QTest.qWait(200)
-            win._update_overflow()
-        self.addCleanup(win.close)
-        self.addCleanup(win.deleteLater)
-        return win
+class Base(WindowTestBase):
+    def _window(self, running=False, width=1280, height=860, show=True,
+                do_resize=True):
+        return self.make_window(running=running, width=width, height=height,
+                                show=show, resize=do_resize)
 
     def _pages(self, win):
         return [(i, win.tabs.tabText(i), win.tabs.widget(i))
@@ -140,7 +76,8 @@ class TestResizeSequence(Base):
 
     def test_sequence(self):
         win = self._window()
-        floor = win.minimumSizeHint().height()
+        floor = max(win.minimumHeight(), win.minimumSizeHint().height())
+        self.assertGreaterEqual(floor, 420)
         for target in (800, 700, 600, 500, 400):
             win.resize(1280, target)
             self.app.processEvents()
@@ -209,6 +146,65 @@ class TestNoBounce(Base):
         self._trigger(win, "refit frame",
                       lambda: (setattr(win, "_refit_next_frame", True),
                                win._on_frame(frame)))
+
+
+class TestHeightFloor(Base):
+    """U4b 0.1：最小高度 420，且 420 下每页仍可用。"""
+
+    def test_floor(self):
+        win = self._window()
+        self.assertGreaterEqual(win.minimumHeight(), 420)
+        self.assertLessEqual(win.minimumHeight(), MAX_MIN_HEIGHT)
+        win.resize(1280, 300)
+        self.app.processEvents()
+        QTest.qWait(200)
+        self.assertEqual(win.height(), 420)
+
+    def test_every_page_usable_at_420(self):
+        win = self._window(width=1280, height=420)
+        win.resize(1280, 420)
+        self.app.processEvents()
+        QTest.qWait(200)
+        for index, name, page in self._pages(win):
+            win.tabs.setCurrentIndex(index)
+            QTest.qWait(120)
+            self.assertIsInstance(page, QScrollArea, name)
+            bar = page.verticalScrollBar()
+            self.assertGreaterEqual(bar.maximum(), 0, name)
+        win.tabs.setCurrentIndex(4)
+        QTest.qWait(150)
+        area = win.machine_page
+        bar = area.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0, "420 高时配置页应可滚动")
+        bar.setValue(bar.maximum())
+        QTest.qWait(100)
+        pos = win.btn_fresh.mapTo(area.viewport(), QPoint(0, 0))
+        self.assertTrue(area.viewport().rect().contains(pos),
+                        "420 高时危险卡片滚到底仍不可见")
+
+
+class TestDefaultSize(Base):
+    """U4b 0.2：用户没拖过窗口时，七页都不出纵向滚动条。"""
+
+    def test_no_vertical_scrollbar_at_default_size(self):
+        win = self._window(running=True, show=False, do_resize=False)
+        win.screen = lambda: FakeScreen(1920, 1080)
+        win.show()
+        win.activateWindow()
+        QTest.qWait(100)
+        win._fit_window()
+        self.app.processEvents()
+        QTest.qWait(300)
+        self.assertFalse(win._user_sized, "默认窗口不应被当成用户调整过")
+        bad = []
+        for index, name, page in self._pages(win):
+            win.tabs.setCurrentIndex(index)
+            QTest.qWait(120)
+            bar = page.verticalScrollBar()
+            if bar.maximum() > 0:
+                bad.append(f"{name}: 溢出 {bar.maximum()} px "
+                           f"(视口 {page.viewport().height()} px)")
+        self.assertEqual(bad, [], "默认窗口下仍出纵向滚动条：\n" + "\n".join(bad))
 
 
 class TestScroll(Base):

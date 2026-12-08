@@ -26,7 +26,7 @@ class Base(unittest.TestCase):
             "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
                            "reconnect": {"enabled": False}},
             "display": {"frame_poll_ms": 200}}, profiles=[], user_path=os.devnull)
-        win = W.ConsoleWindow(cfg, Session(cfg), "p5")
+        win = W.ConsoleWindow(cfg, Session(cfg), "p5", autostart=False)
         win._probe_timer.stop()
         win._serial_timer.stop()
         win._rate_timer.stop()

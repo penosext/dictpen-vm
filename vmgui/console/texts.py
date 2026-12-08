@@ -555,10 +555,6 @@ STATUS_ZOOM_HOST_STATE = '按宿主屏缩放（1× 放不下）'
 
 STATUS_UPTIME_MISSING_LOG = '「运行」取的是客机 uptime；暂无数据'
 
-STATUS_FAULT_SUFFIX_LOG = '\u3000(故障)'
-
-STATUS_DEGRADED_SUFFIX_LOG = '\u3000(降级)'
-
 STATUS_STATE_UNAVAILABLE_LOG = '状态盘不可用：改动不会保留（串口里有 ### state: unavailable）'
 
 STATUS_FRAME_NO_QMP_LOG = '拿不到帧：QMP 通了但没有画面'
@@ -580,6 +576,38 @@ STATUS_KEY_DOWN_LABEL = '音量减'
 STATUS_KEY_UP_LABEL = '音量加'
 
 STATUS_DISK_FULL_KEY_LABEL = '状态盘快满'
+
+# U4b 1：状态栏左右两段与徽标（视觉规范 v1.1 第 4、10 条）。
+STATUS_PACK_PREFIX_LABEL = '固件包'
+STATUS_VM_STOPPED_STATE = '未运行'
+STATUS_VM_RUNNING_STATE = '运行中'
+STATUS_VM_STARTING_STATE = '启动中'
+STATUS_VM_UPTIME_UNKNOWN_LABEL = '未知'
+STATUS_DIAG_BADGE_LABEL = '诊断'
+STATUS_DIAG_EMPTY_STATE = '诊断 暂无数据'
+STATUS_QMP_TAKEOVER_TIP = '点「接管」结束占用；点「只看」不动它'
+STATUS_DIAG_TOUCH_CLOSED_TIP = '界面已启动，但没有进程打开触摸节点'
+STATUS_APPS_OK_LOG = '应用 都在'
+
+
+def status_pack_item_line(pack_name):
+    """状态栏左侧固件包：pack_name 为包名文本。"""
+    return f'{STATUS_PACK_PREFIX_LABEL} {pack_name}'
+
+
+def status_vm_running_line(token):
+    """状态栏虚拟机运行：token 为已格式化时长文本。"""
+    return f'{STATUS_VM_RUNNING_STATE} · {token}'
+
+
+def status_vm_starting_line(waited_text):
+    """状态栏虚拟机启动中：waited_text 为已等时长文本。"""
+    return f'{STATUS_VM_STARTING_STATE} · {waited_text}'
+
+
+def status_frame_size_line(frame_w, frame_h, stale_mark):
+    """状态栏画面尺寸：frame_w/frame_h 为整数像素，stale_mark 为上次标记。"""
+    return f'画面 {frame_w}×{frame_h}{stale_mark}'
 
 
 def status_uptime_text(amount, unit):
@@ -644,7 +672,7 @@ def status_disk_usage_note(branch, pct=None, core=None, tail=None):
     if branch == 'pct':
         return f'状态盘快满：{pct}%\u3000→\u3000要腾空间先清 /userdisk/corefile'
     if branch == 'low':
-        return f'盘只用了 {pct}%，不是故障'
+        return f'盘只用了 {pct}%，不必处理'
     return f'/userdisk/corefile 堆了 {core} 项，未见 core 转储（多为日志文件）；{tail}'
 
 

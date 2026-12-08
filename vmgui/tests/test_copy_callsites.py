@@ -44,7 +44,7 @@ class Base(unittest.TestCase):
                            "reconnect": {"enabled": False}},
             "display": {"frame_poll_ms": 200, "initial_zoom": 0.9}},
             profiles=[], user_path=os.devnull)
-        win = W.ConsoleWindow(cfg, Session(cfg), pack)
+        win = W.ConsoleWindow(cfg, Session(cfg), pack, autostart=False)
         win._probe_timer.stop()
         win._serial_timer.stop()
         win._rate_timer.stop()

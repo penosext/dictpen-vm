@@ -163,7 +163,7 @@ class TestConsoleWindow(unittest.TestCase):
             "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
                            "reconnect": {"enabled": False}},
             "display": {"frame_poll_ms": 200}}, profiles=[], user_path=os.devnull)
-        win = ConsoleWindow(cfg, Session(cfg), pack)
+        win = ConsoleWindow(cfg, Session(cfg), pack, autostart=False)
         win._probe_timer.stop()          # 别让 5 s 探针去戳真机器
         win._serial_timer.stop()
         # 「取帧」那一格的 1 s 心跳在测试里**必须停**：不断流的窗口测试里它会把
@@ -228,7 +228,8 @@ class TestConsoleWindow(unittest.TestCase):
         for line in win.empty.body.text().splitlines():
             self.assertLessEqual(len(line), TAIL_LINE_MAX)
         # 机器停了、画布上还留着最后一帧 → 那帧必须被标成"上次"（#30 同一条）
-        self.assertIn("（上次）", win.lbl_status.text())
+        # U4b 1.2：帧尺寸从拼接串拆到右侧独立格，断言改看那一格。
+        self.assertIn("（上次）", win.lbl_frame_size.text())
 
     def test_fresh_warning_text_names_the_disk_and_its_size(self):
         """#15/#71：不可逆操作的弹窗**必须**让人认得出自己丢的是什么。
@@ -261,7 +262,7 @@ class TestConsoleWindow(unittest.TestCase):
         text, key = disk_full_note(20, 626)
         self.assertEqual(key, "core")
         self.assertNotIn("快满", text)
-        self.assertIn("不是故障", text)
+        self.assertIn("不必处理", text)     # U4b 1.4：正文不再出现"故障"字样
         text, key = disk_full_note(97, None)          # 数不到那半句：不许印字面 None（#30）
         self.assertEqual(key, "pct")
         self.assertIn("97%", text)
@@ -412,7 +413,7 @@ class TestConsoleWindow(unittest.TestCase):
                                "reconnect": {"enabled": enabled}},
                 "display": {"frame_poll_ms": 200}},
                 profiles=[], user_path=os.devnull)
-            win = ConsoleWindow(cfg, Session(cfg), "x6pro")
+            win = ConsoleWindow(cfg, Session(cfg), "x6pro", autostart=False)
             win._probe_timer.stop()
             win._serial_timer.stop()
             self.addCleanup(win.deleteLater)
@@ -1737,7 +1738,7 @@ class TestPackSwitcher(unittest.TestCase):
             "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
                            "reconnect": {"enabled": False}},
             "display": {"frame_poll_ms": 200}}, profiles=[], user_path=os.devnull)
-        win = ConsoleWindow(cfg, Session(cfg), pack)
+        win = ConsoleWindow(cfg, Session(cfg), pack, autostart=False)
         win._probe_timer.stop()
         win._serial_timer.stop()
         win._rate_timer.stop()
@@ -2020,7 +2021,7 @@ class TestConsoleKeys(unittest.TestCase):
             "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
                            "reconnect": {"enabled": False}},
             "display": {"frame_poll_ms": 200}}, profiles=[], user_path=os.devnull)
-        win = ConsoleWindow(cfg, Session(cfg), pack)
+        win = ConsoleWindow(cfg, Session(cfg), pack, autostart=False)
         win._probe_timer.stop()
         win._serial_timer.stop()
         win._rate_timer.stop()
@@ -2131,7 +2132,7 @@ class TestConsoleFast(unittest.TestCase):
             "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
                            "reconnect": {"enabled": False}},
             "display": {"frame_poll_ms": 200}}, profiles=[], user_path=os.devnull)
-        win = ConsoleWindow(cfg, Session(cfg), pack)
+        win = ConsoleWindow(cfg, Session(cfg), pack, autostart=False)
         win._probe_timer.stop()
         win._serial_timer.stop()
         win._rate_timer.stop()
@@ -2374,7 +2375,7 @@ class TestConsolePointerBounds(unittest.TestCase):
             "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
                            "reconnect": {"enabled": False}},
             "display": {"frame_poll_ms": 200}}, profiles=[], user_path=os.devnull)
-        self.win = ConsoleWindow(cfg, Session(cfg), "x7")
+        self.win = ConsoleWindow(cfg, Session(cfg), "x7", autostart=False)
         for t in (self.win._probe_timer, self.win._serial_timer, self.win._rate_timer):
             t.stop()
         self.addCleanup(self.win.deleteLater)
@@ -2580,7 +2581,7 @@ class TestConsoleSndCancel(unittest.TestCase):
             "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
                            "reconnect": {"enabled": False}},
             "display": {"frame_poll_ms": 200}}, profiles=[], user_path=os.devnull)
-        win = ConsoleWindow(cfg, Session(cfg), "x6pro")
+        win = ConsoleWindow(cfg, Session(cfg), "x6pro", autostart=False)
         win._probe_timer.stop()
         win._serial_timer.stop()
         win._rate_timer.stop()

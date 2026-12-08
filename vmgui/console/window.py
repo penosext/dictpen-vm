@@ -17,6 +17,7 @@ import posixpath
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass
 from typing import Optional
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
@@ -42,6 +43,7 @@ from ..view import scaling
 from ..view.canvas import Canvas
 from . import harness
 from . import texts as T
+from . import theme
 
 log = vlog.get("console")
 
@@ -105,12 +107,13 @@ TOOLTIPS = {T.TB_START_BTN: T.TIP_START_TIP,
 
 # U4a 1.6 / 0.3：窗口最小宽度与对话框最小宽度（逻辑像素）。
 WINDOW_MIN_WIDTH = 900
+WINDOW_MIN_HEIGHT = 420
 DIALOG_MIN_WIDTH = 480
 
-# U4a 1.7：溢出收起的优先级 —— 整组依次收起，前一组收完还不够才动下一组。
+# U4a 1.7 / U4b 2.1：溢出收起的优先级 —— 整组依次收起，前一组收完还不够才动下一组。
+# 1024 只收设备键；900 再收缩放与截图/暂停（它们同组，避免半组悬空）。
 OVERFLOW_GROUPS = (("act_escape", "home", "vol_down", "vol_up"),
-                   ("btn_zoom",),
-                   ("act_shot", "chk_pause"),
+                   ("btn_zoom", "act_shot", "chk_pause"),
                    ("act_fast", "act_fast_save", "act_restart"))
 # 始终留在工具条上的项（其余都可以被 ⋯ 收走）。
 ALWAYS_VISIBLE = ("btn_pack", "btn_start", "btn_stop", "act_drawer")
@@ -475,10 +478,184 @@ class UiBridge(QObject):
     backup_failed = Signal(str)           # 重建前备份失败（原因）
 
 
+@dataclass(frozen=True)
+class Item:
+    """状态栏的一项：窗口只按 side/priority 摆放与收起，不再拼字符串。"""
+    side: str                      # left | right
+    kind: str                      # pack / vm / rate / frame_size / zoom / badge
+    text: str
+    state: str = "none"            # ok | warn | bad | unknown | none
+    tooltip: str = ""
+    priority: int = 100            # 右侧：数字越小越先被收起
+
+
+@dataclass(frozen=True)
+class StatusInput:
+    """`status_items()` 的全部输入（纯数据，函数不碰窗口）。"""
+    pack: str
+    runtime: str
+    pstate: str
+    vm_running: bool
+    view: str
+    has_frame: bool
+    frame_w: int
+    frame_h: int
+    panel_w: int
+    panel_h: int
+    zoom: str
+    uptime_token: str
+    probe_ok: str
+    probe_values: dict
+    ui_starting: bool
+    waited_text: str
+    rate_text: str
+
+
+def _diag_entries(inp: StatusInput):
+    """诊断四项（触摸 / 状态盘 / corefile / 应用）：(state, text, tooltip)。"""
+    vals = inp.probe_values or {}
+    alive = inp.probe_ok in ("ok", "serial") and bool(vals)
+    if not alive:
+        return [("unknown", T.STATUS_DIAG_EMPTY_STATE, T.STATUS_PROBE_EMPTY_LOG)]
+    entries = []
+    if inp.ui_starting:
+        entries.append(("unknown", T.STATUS_TOUCH_UI_STARTING_STATE,
+                        T.STATUS_TOUCH_UI_STARTING_LOG))
+    elif "holder" not in vals:
+        entries.append(("unknown", T.STATUS_TOUCH_NO_DATA_STATE, ""))
+    elif vals.get("holder"):
+        entries.append(("ok", T.STATUS_TOUCH_OPEN_STATE, ""))
+    else:
+        entries.append(("warn", T.STATUS_TOUCH_CLOSED_STATE,
+                        T.STATUS_DIAG_TOUCH_CLOSED_TIP))
+
+    pct = P.state_pct(vals)
+    if pct is None:
+        entries.append(("unknown", T.STATUS_DISK_SAMPLE_MISSING_LOG, ""))
+    elif pct >= R.DEGRADE_STATE_PCT:
+        entries.append(("warn", T.status_disk_line(pct), T.STATUS_DISK_FULL_KEY_LABEL))
+    else:
+        entries.append(("ok", T.status_disk_line(pct), ""))
+
+    core = P.core_count(vals)
+    if core is None:
+        entries.append(("unknown", T.STATUS_COREFILE_SAMPLE_MISSING_LOG, ""))
+    elif core > R.DEGRADE_CORE:
+        entries.append(("warn", T.status_corefile_line(core),
+                        T.STATUS_DISK_FULL_KEY_LABEL))
+    else:
+        entries.append(("ok", T.status_corefile_line(core), ""))
+
+    adapt = P.app_adapt(vals)
+    if "apps" not in vals:
+        entries.append(("unknown", T.STATUS_APPS_SAMPLE_MISSING_LOG, ""))
+    elif adapt and adapt[1]:
+        entries.append(("warn", T.status_apps_line(adapt[1]),
+                        T.STATUS_APPS_PATH_MISSING_LOG))
+    elif vals.get("apps") == "-":
+        entries.append(("ok", T.STATUS_APPS_UNKNOWN_LOG, ""))
+    else:
+        entries.append(("ok", T.STATUS_APPS_OK_LOG, ""))
+    return entries
+
+
+def status_items(inp: StatusInput) -> list:
+    """U4b 1.1：状态栏的纯函数模型（左右两段 + 诊断徽标折叠规则）。"""
+    items = []
+    pack_name = inp.pack or (
+        T.STATUS_NO_PACK_STATE if inp.pstate == "fresh"
+        else T.STATUS_PACK_UNKNOWN_STATE)
+    items.append(Item("left", "pack", T.status_pack_item_line(pack_name),
+                      "ok" if inp.pack else "unknown",
+                      inp.runtime or "-", 0))
+
+    if inp.view == R.VIEW_VM_DOWN:
+        items.append(Item("left", "vm", T.STATUS_VM_STOPPED_STATE, "none", "", 0))
+    elif inp.view == R.VIEW_BOOTING:
+        items.append(Item("left", "vm", T.status_vm_starting_line(inp.waited_text),
+                          "none", "", 0))
+    elif inp.vm_running:
+        known = inp.uptime_token != T.STATUS_VM_UPTIME_UNKNOWN_LABEL
+        items.append(Item("left", "vm",
+                          T.status_vm_running_line(inp.uptime_token),
+                          "ok" if known else "unknown", "", 0))
+    else:
+        items.append(Item("left", "vm", T.STATUS_VM_STOPPED_STATE, "none", "", 0))
+
+    if inp.view == R.VIEW_QMP_BUSY:
+        items.append(Item("right", "frame_occupied",
+                          T.STATUS_FRAME_OCCUPIED_STATE, "warn",
+                          T.STATUS_QMP_TAKEOVER_TIP, 30))
+    elif inp.has_frame:
+        stale = "" if inp.vm_running else T.STATUS_STALE_LABEL
+        items.append(Item("right", "frame_size",
+                          T.status_frame_size_line(inp.frame_w, inp.frame_h, stale),
+                          "ok", "", 30))
+    elif inp.panel_w and inp.panel_h:
+        items.append(Item("right", "frame_size",
+                          T.status_panel_line(inp.panel_w, inp.panel_h),
+                          "unknown", "", 30))
+    else:
+        items.append(Item("right", "frame_size", T.STATUS_FRAME_UNKNOWN_LOG,
+                          "unknown", "", 30))
+
+    items.append(Item("right", "zoom", inp.zoom, "none", "", 20))
+    items.append(Item("right", "rate", inp.rate_text, "none", "", 40))
+
+    entries = _diag_entries(inp)
+    warn = [e for e in entries if e[0] in ("warn", "bad")]
+    ok = [e for e in entries if e[0] == "ok"]
+    unknown = [e for e in entries if e[0] == "unknown"]
+    for state, text, tip in warn:
+        items.append(Item("right", "badge", text, state, tip, 10))
+    if unknown:
+        items.append(Item("right", "badge", T.STATUS_DIAG_EMPTY_STATE, "unknown",
+                          "\n".join(e[1] for e in unknown), 10))
+    elif ok:
+        items.append(Item("right", "badge", T.STATUS_DIAG_BADGE_LABEL, "ok",
+                          "\n".join(e[1] for e in ok), 10))
+    return items
+
+
+class StatusBadge(QWidget):
+    """U4b 1.3：圆点 + 文字。颜色只做辅助，文字必须保留。"""
+
+    COLORS = {"ok": "success", "warn": "warn", "bad": "danger_text",
+              "unknown": "text_faint", "none": "text_faint"}
+
+    def __init__(self, text: str = "", state: str = "none", parent=None):
+        super().__init__(parent)
+        self.setObjectName("statusBadge")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.dot = QLabel()
+        self.dot.setObjectName("statusDot")
+        self.dot.setFixedSize(8, 8)
+        self.text = QLabel()
+        self.text.setObjectName("statusBadgeText")
+        lay.addWidget(self.dot)
+        lay.addWidget(self.text)
+        self.set_state(state)
+        self.set_text(text)
+
+    def set_state(self, state: str) -> None:
+        self.state = state
+        color = theme.TOKENS[self.COLORS.get(state, "text_faint")]
+        self.dot.setStyleSheet(f"background: {color}; border-radius: 4px;")
+
+    def set_text(self, text: str) -> None:
+        self.text.setText(text)
+        self.setVisible(bool(text))
+
+
 class ConsoleWindow(QMainWindow):
-    def __init__(self, cfg, session, pack: Optional[str] = None) -> None:
+    def __init__(self, cfg, session, pack: Optional[str] = None,
+                 *, autostart: bool = True) -> None:
         super().__init__()
         self.setMinimumWidth(WINDOW_MIN_WIDTH)
+        # U4b 0.1：再矮就成一条缝了；420 仍够滚动区里的内容用。
+        self.setMinimumHeight(WINDOW_MIN_HEIGHT)
         self.cfg = cfg
         self.session = session
         self.pack = pack or harness.current_pack()
@@ -530,6 +707,16 @@ class ConsoleWindow(QMainWindow):
         self._rate_text = ""          # 最后一次写进工具条的那串字（1 s 心跳靠它省重排）
 
         self._set_title()
+        # U4b 0.4：溢出重算的两个延迟槽。用窗口自己的 QTimer（而不是
+        # QTimer.singleShot）——窗口销毁时定时器随之取消，不会在被 deleteLater 之后
+        # 再回调到已删除的 QToolBar 上。
+        self._overflow_timer = QTimer(self)
+        self._overflow_timer.setSingleShot(True)
+        self._overflow_timer.timeout.connect(self._on_layout_tick)
+        self._overflow_late_timer = QTimer(self)
+        self._overflow_late_timer.setSingleShot(True)
+        self._overflow_late_timer.timeout.connect(self._on_layout_tick)
+
         self._build_chrome()
         self._build_toolbar()
         self._build_status()
@@ -562,18 +749,21 @@ class ConsoleWindow(QMainWindow):
 
         self._probe_timer = QTimer(self)
         self._probe_timer.timeout.connect(self._kick_probe)
-        self._probe_timer.start(PROBE_INTERVAL_MS)
         self._serial_timer = QTimer(self)
         self._serial_timer.timeout.connect(self._refresh_serial)
-        self._serial_timer.start(SERIAL_INTERVAL_MS)
-        self._refresh_serial()
         # 「取帧」一格**必须**有东西在断流之后来敲它一次。旧写法只在帧到达和按暂停时刷，
         # 于是流一断，那一格就停在最后量到的数上、永远用现在时报一个已经结束的节奏
         # （Q64 第一条）。这一跳不读文件、不探活、不开进程，只做一次减法 + 条件 setText。
         self._rate_timer = QTimer(self)
         self._rate_timer.timeout.connect(self._refresh_rate_label)
-        self._rate_timer.start(RATE_TICK_MS)
-        QTimer.singleShot(0, self._kick_probe)
+        # U4b 0.4：测试传 autostart=False，不启定时器、不排首轮探针 ——
+        # 测试不再依赖真实定时器，也不需要 monkeypatch 方法名。
+        if autostart:
+            self._probe_timer.start(PROBE_INTERVAL_MS)
+            self._serial_timer.start(SERIAL_INTERVAL_MS)
+            self._refresh_serial()
+            self._rate_timer.start(RATE_TICK_MS)
+            QTimer.singleShot(0, self._kick_probe)
         app = QApplication.instance()
         if app is not None:
             app.focusChanged.connect(self._on_focus_changed)
@@ -642,12 +832,14 @@ class ConsoleWindow(QMainWindow):
             return
         self._rate_text = text
         self.lbl_rate.setText(text)
+        if hasattr(self, "status_right"):
+            self._update_status_collapse()
 
     def _build_toolbar(self) -> None:
         """U4a 1.1：按视觉规范 v1.1 的第 1、3 条分组，右侧只留「⋯」溢出。
 
         分组：固件包 ｜ 电源/快照 ｜ 应急与实体键 ｜ 画面（截图/暂停/缩放/右侧栏） ｜ ⋯
-        「画面间隔」读数本步保持原位（U4b 才移到状态栏）。
+        U4b 1.2：「画面间隔」已移到状态栏右侧。
         """
         tb = QToolBar(T.TB_CONSOLE_LABEL, self)
         tb.setMovable(False)
@@ -730,14 +922,10 @@ class ConsoleWindow(QMainWindow):
         put("act_drawer", self.act_drawer)
         sep()
 
-        # 右侧：取帧节奏（原位）+ 「⋯」溢出
+        # 右侧：「⋯」溢出（「画面间隔」已移到状态栏，见 U4b 1.2）
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         put_widget("spacer", spacer)
-        self.lbl_rate = QLabel(T.TB_FRAME_INTERVAL_LABEL)
-        self.lbl_rate.setObjectName("rate")
-        self.lbl_rate.setToolTip(T.TIP_FRAME_INTERVAL_TIP)
-        put_widget("lbl_rate", self.lbl_rate)
         self._sep_overflow = sep()
 
         self.overflow_menu = QMenu(self)
@@ -753,7 +941,7 @@ class ConsoleWindow(QMainWindow):
         # 工具条按钮只在键盘导航时出现焦点环（鼠标点击不抢焦点）。
         for button in tb.findChildren(QToolButton):
             button.setFocusPolicy(Qt.TabFocus)
-        QTimer.singleShot(0, self._update_overflow)
+        self._defer_overflow()
 
     def _build_start_button(self) -> None:
         """1.2 分裂按钮：主键 = 启动，箭头菜单 = 「启动时预加载扫描翻译」。"""
@@ -790,6 +978,16 @@ class ConsoleWindow(QMainWindow):
         self.btn_stop.setDefaultAction(self.act_stop)
         self.btn_stop.setMenu(self.stop_menu)
 
+    def _on_layout_tick(self) -> None:
+        """延迟槽：工具条溢出与状态栏收起一起重算。"""
+        self._update_overflow()
+        self._update_status_collapse()
+
+    def _defer_overflow(self, ms: int = 0) -> None:
+        """在事件循环末尾重算溢出（窗口销毁时定时器一起没，不会回调到死对象）。"""
+        timer = self._overflow_late_timer if ms else self._overflow_timer
+        timer.start(ms)
+
     def _update_overflow(self) -> None:
         """1.7：宽度不够时按优先级整组收进「⋯」；有重入保护。"""
         if getattr(self, "_overflow_busy", False) or not hasattr(self, "toolbar"):
@@ -814,14 +1012,9 @@ class ConsoleWindow(QMainWindow):
             self._set_overflow_menu(chosen)
             self._sync_separators(chosen)
             self._overflow_collapsed = set(chosen)
-            # Qt 的工具栏布局会先把"放不下"的尾部项藏起来（即使我们算过放得下）。
-            # 按我们算出的集合把每一项显式摆回来，别留一瞬被 Qt 藏起来的按钮。
-            for name, action in self._tb_actions.items():
-                if name == "btn_overflow" or name in chosen:
-                    continue
-                widget = self.toolbar.widgetForAction(action)
-                if widget is not None:
-                    widget.setVisible(True)
+            # 「在不在工具条」由 _apply_collapse 的 removeAction/insertAction 决定（QAction 层面）；
+            # 控件是否可见是 Qt 布局的结果。随机游走 900..2000 证明 _need_width 的余量足够，
+            # Qt 不会再把已放回的项藏起来，所以不再逐个 setVisible(True)（0.3 变异证明其冗余）。
             widget = self.toolbar.widgetForAction(
                 self._tb_actions["btn_overflow"])
             if widget is not None:
@@ -857,8 +1050,10 @@ class ConsoleWindow(QMainWindow):
             if name in ALWAYS_VISIBLE or name not in collapsed:
                 names.append(name)
         total = sum(widths.get(name, 0) for name in names)
-        # +40：Qt 的 QToolBarLayout 还额外算左右 padding 与扩展位（实测差 36~40 px）。
-        return total + 4 * max(0, len(names) - 1) + 16 + 40
+        # +38：Qt 的 QToolBarLayout 还额外算左右 padding 与扩展位（实测差 36~40 px）。
+        # +56：没有收起项时「⋯」按钮本身也隐形，但 Qt 仍为它预留一个扩展位。
+        reserve = 56 if not collapsed else 0
+        return total + 8 + 38 + reserve
 
     def _apply_collapse(self, collapsed) -> None:
         tb = self.toolbar
@@ -908,7 +1103,7 @@ class ConsoleWindow(QMainWindow):
     def _sync_separators(self, collapsed) -> None:
         """收起后不留双线：只有两侧都还有可见项时才画分隔线。"""
         nav = not set(OVERFLOW_GROUPS[0]) <= collapsed
-        screen = not set(OVERFLOW_GROUPS[2]) <= collapsed
+        screen = not set(OVERFLOW_GROUPS[1]) <= collapsed
         vis = (True, nav, screen, True, bool(collapsed))
         for action, on in zip(self._tb_separators, vis):
             action.setVisible(on)
@@ -975,7 +1170,7 @@ class ConsoleWindow(QMainWindow):
         if self._decision is not None:
             # 状态栏那个 `· 1×` 是**实际**倍率（画布变换算出来的），切档后必须重画，
             # 否则菜单写着 2×、读数还停在 1×。
-            self.lbl_status.setText(self._status_text(self._decision))
+            self._render_status(self._decision)
 
     def _build_pack_menu(self) -> None:
         """「固件包」那颗下拉（人点名：「控制台没有切换设备选项」）。
@@ -1095,7 +1290,7 @@ class ConsoleWindow(QMainWindow):
                    is getattr(self, "machine_page", None))
         self._refresh_machine(ask_guest=on_page)
         if self._decision is not None:
-            self.lbl_status.setText(self._status_text(self._decision))
+            self._render_status(self._decision)
         self._refresh_pack_menu()      # 打勾与按钮上的包名立刻跟上，不等下一轮探针
         self._sync_key_actions()       # 实体键是**按包**的（只有 x6pro 有 fake-keys.pl）
         if announce:
@@ -1109,12 +1304,197 @@ class ConsoleWindow(QMainWindow):
         return a
 
     def _build_status(self) -> None:
+        """U4b 1.2：左（固件包 · 虚拟机状态）＋ 右（画面间隔 · 尺寸 · 倍率 · 徽标）。"""
         bar = QStatusBar()
         bar.setFixedHeight(STATUS_BAR_PX)
         bar.setSizeGripEnabled(False)
         self.lbl_status = QLabel(T.TB_STATUS_LABEL)
-        bar.addWidget(self.lbl_status)
+        bar.addWidget(self.lbl_status, 1)
+
+        self.status_right = QWidget()
+        self.status_right.setObjectName("statusRight")
+        right = QHBoxLayout(self.status_right)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(8)
+
+        self.lbl_rate = QLabel(T.TB_FRAME_INTERVAL_LABEL)
+        self.lbl_rate.setObjectName("rate")
+        self.lbl_rate.setToolTip(T.TIP_FRAME_INTERVAL_TIP)
+
+        self.lbl_frame_size = QLabel("")
+        self.lbl_frame_size.setObjectName("statusFrame")
+        self.frame_badge = StatusBadge()
+        self.frame_badge.setVisible(False)
+        self.lbl_zoom = QLabel("")
+        self.lbl_zoom.setObjectName("statusZoom")
+
+        self.badges_box = QWidget()
+        self.badges_box.setObjectName("statusBadges")
+        self._badges_lay = QHBoxLayout(self.badges_box)
+        self._badges_lay.setContentsMargins(0, 0, 0, 0)
+        self._badges_lay.setSpacing(8)
+        self._status_badges = []
+        self._status_widget_items = {}
+        self._status_dec = None
+
+        # 视觉顺序（左→右）：画面间隔 · 画面尺寸 · 倍率 · 徽标区。
+        right.addWidget(self.lbl_rate)
+        right.addWidget(self.lbl_frame_size)
+        right.addWidget(self.frame_badge)
+        right.addWidget(self.lbl_zoom)
+        right.addWidget(self.badges_box)
+        bar.addPermanentWidget(self.status_right, 0)
         self.setStatusBar(bar)
+
+    def _status_input(self, dec: R.Decision) -> StatusInput:
+        entry = self._pack_entry()
+        cw, ch = self.canvas.oriented_size()
+        probe = self._probe
+        ok = probe.ok if probe else "no-shell"
+        vals = probe.values if probe else {}
+        alive = ok in ("ok", "serial") and bool(vals)
+        pw, ph = harness.panel(self.pack) if self.pack else (0, 0)
+        if dec.view == R.VIEW_BOOTING:
+            up = P.uptime_s(vals) if alive else None
+            waited = (T.empty_waited_text(int(up), int(up) >= 60) if up
+                      else T.empty_waited_text(
+                          int(time.time() - self._started_at), False))
+        else:
+            waited = ""
+        return StatusInput(
+            pack=self.pack or "",
+            runtime=(entry or {}).get("runtime") or "",
+            pstate=harness.packs_state(),
+            vm_running=harness.vm_running(),
+            view=dec.view,
+            has_frame=self.canvas.has_frame,
+            frame_w=cw, frame_h=ch, panel_w=pw, panel_h=ph,
+            zoom=self._zoom_token(),
+            uptime_token=(self._uptime_token(vals, alive) if alive
+                          else T.STATUS_VM_UPTIME_UNKNOWN_LABEL),
+            probe_ok=ok, probe_values=vals,
+            ui_starting=dec.has(R.FLAG_UI_STARTING),
+            waited_text=waited,
+            rate_text=self.lbl_rate.text())
+
+    def _clear_badges(self) -> None:
+        for badge in self._status_badges:
+            self._badges_lay.removeWidget(badge)
+            badge.deleteLater()
+        self._status_badges = []
+
+    def _render_status(self, dec: R.Decision) -> None:
+        """U4b 1.1：窗口只渲染 `status_items()` 的结果。"""
+        self._status_dec = dec
+        items = status_items(self._status_input(dec))
+        left = [item for item in items if item.side == "left"]
+        right = [item for item in items if item.side == "right"]
+        self.lbl_status.setText(" · ".join(item.text for item in left))
+        self.lbl_status.setToolTip(
+            "\n".join(item.tooltip for item in left if item.tooltip))
+
+        self._status_widget_items = {}
+        frame = next((i for i in right if i.kind == "frame_occupied"), None)
+        size = next((i for i in right if i.kind == "frame_size"), None)
+        if frame is not None:
+            self.lbl_frame_size.setText("")
+            self.lbl_frame_size.setVisible(False)
+            self.frame_badge.set_state(frame.state)
+            self.frame_badge.set_text(frame.text)
+            self.frame_badge.setToolTip(frame.tooltip)
+            self.frame_badge.setVisible(True)
+            self._status_widget_items[self.frame_badge] = frame.text
+        else:
+            self.frame_badge.setVisible(False)
+            self.lbl_frame_size.setText(size.text if size else "")
+            self.lbl_frame_size.setToolTip(size.tooltip if size else "")
+            self.lbl_frame_size.setVisible(bool(size and size.text))
+            if size is not None:
+                self._status_widget_items[self.lbl_frame_size] = size.text
+
+        zoom = next((i for i in right if i.kind == "zoom"), None)
+        self.lbl_zoom.setText(zoom.text if zoom else "")
+        self.lbl_zoom.setVisible(bool(zoom and zoom.text))
+        if zoom is not None:
+            self._status_widget_items[self.lbl_zoom] = zoom.text
+
+        rate = next((i for i in right if i.kind == "rate"), None)
+        if rate is not None:
+            self._set_rate(rate.text)
+            self._status_widget_items[self.lbl_rate] = rate.text
+
+        self._clear_badges()
+        texts = []
+        for item in right:
+            if item.kind != "badge":
+                continue
+            badge = StatusBadge(item.text, item.state)
+            badge.setToolTip(item.tooltip)
+            self._badges_lay.addWidget(badge)
+            self._status_badges.append(badge)
+            texts.append(item.text)
+        self.badges_box.setVisible(bool(self._status_badges))
+        if texts:
+            self._status_widget_items[self.badges_box] = " · ".join(texts)
+        self._update_status_collapse()
+
+    def _status_groups(self):
+        """按收起优先级（小 → 大）列出**当前有内容**的右侧组。"""
+        groups = []
+        if self._status_badges:
+            groups.append((10, [self.badges_box]))
+        if self.lbl_zoom.text():
+            groups.append((20, [self.lbl_zoom]))
+        frame = [w for w in (self.lbl_frame_size, self.frame_badge)
+                 if (w.text() if w is self.lbl_frame_size
+                     else w.text.text())]
+        if frame:
+            groups.append((30, frame))
+        groups.append((40, [self.lbl_rate]))
+        return groups
+
+    def _update_status_collapse(self) -> None:
+        """U4b 1.5：窄窗按优先级收起：徽标 → 倍率 → 尺寸 → 画面间隔。
+
+        先按宽度档位（与测试宽度表一致），仍放不下再按同一优先级继续收。
+        """
+        if not hasattr(self, "status_right"):
+            return
+        groups = self._status_groups()
+        if not groups:
+            return
+        self.status_right.layout().activate()
+        self.badges_box.layout().activate()
+        width = self.statusBar().width()
+        limits = {10: 1280, 20: 1024, 30: 900}
+        hidden = []
+        visible = []
+        for pri, widgets in groups:
+            if pri == 30:
+                hide = width <= limits[30]
+            else:
+                hide = width < limits.get(pri, 0)
+            for widget in widgets:
+                widget.setVisible(not hide)
+                if hide:
+                    text = self._status_widget_items.get(widget, "")
+                    if text:
+                        hidden.append(text)
+                else:
+                    visible.append(widget)
+        avail = width - self.lbl_status.sizeHint().width() - 24
+        for _pri, widgets in groups:
+            total = sum(w.sizeHint().width() for w in visible)
+            if total <= avail:
+                break
+            for widget in widgets:
+                if widget in visible:
+                    visible.remove(widget)
+                    widget.setVisible(False)
+                    text = self._status_widget_items.get(widget, "")
+                    if text:
+                        hidden.append(text)
+        self.statusBar().setToolTip(" · ".join(hidden))
 
     def _build_drawer(self) -> None:
         """U4a 1.5：顶部杂物区整块删除，右侧栏顶部直接是标签页。
@@ -2093,7 +2473,7 @@ class ConsoleWindow(QMainWindow):
         self._refresh_pack_menu()         # 里面有 sig 闸门：没变就只是比一次元组
         self._refresh_identity(pr)
         self._apply_decision(dec)
-        self.lbl_status.setText(self._status_text(dec))
+        self._render_status(dec)
 
     def _refresh_identity(self, pr) -> None:
         """把这一轮的身份/热点与应用体检摆进抽屉首两行（#75 / Q70）。**没采到就说没采到**，不编。"""
@@ -2396,17 +2776,8 @@ class ConsoleWindow(QMainWindow):
 
         if dec.view == R.VIEW_QMP_BUSY:
             return T.STATUS_FRAME_OCCUPIED_STATE
-        # 形状（#16）：反色实心 = 故障，尾注 = 降级；启动/首启期间"采不到"是预期，不标
-        if dec.view in (R.VIEW_VM_DOWN, R.VIEW_BOOTING):
-            return text
-        if dec.view == R.VIEW_QMP_BUSY or dec.has(R.FLAG_STATE_RO) \
-                or dec.has(R.FLAG_NO_FRAME) or ok == "no-shell":
-            return "▍ " + text + T.STATUS_FAULT_SUFFIX_LOG
-        if dec.has(R.FLAG_DISK_FULL) or dec.has(R.FLAG_APP_MISSING) or ok == "serial" \
-                or (alive and holder is None and not dec.has(R.FLAG_UI_STARTING)) \
-                or pstate == "failed" \
-                or (pstate == "scanning" and harness.packs_scan_age() > 10):
-            return text + T.STATUS_DEGRADED_SUFFIX_LOG
+        # U4b 1.4：状态栏不再用「▍ / (故障) / (降级)」这类括注 —— 严重程度交给
+        # 徽标（StatusBadge）的圆点与 state 表达，文本只说实话。
         return text
 
     def _zoom_token(self) -> str:
@@ -2764,7 +3135,7 @@ class ConsoleWindow(QMainWindow):
         self.session.set_paused(self._paused)
         self._refresh_rate_label()
         if self._decision is not None:
-            self.lbl_status.setText(self._status_text(self._decision))
+            self._render_status(self._decision)
 
     def _scan_toggled(self, on: bool) -> None:
         """「启动时启用扫描翻译」：只记到下次冷启动，不打扰正在跑的这台。"""
@@ -2846,7 +3217,7 @@ class ConsoleWindow(QMainWindow):
         self._fit_window()
         self._refresh_rate_label()
         if self._decision is not None:
-            self.lbl_status.setText(self._status_text(self._decision))
+            self._render_status(self._decision)
 
     def _apply_crop_from_frame(self) -> None:
         """首帧一到就复核裁剪线（`33-crop-and-coordinates.md` §3）。
@@ -2904,6 +3275,22 @@ class ConsoleWindow(QMainWindow):
         chrome_h = self.toolbar.sizeHint().height() + STATUS_BAR_PX + 8
         return max(200, base_w - drawer - 24), max(200, base_h - chrome_h - 48)
 
+    def _pages_need_height(self) -> int:
+        """U4b 0.2：默认窗口要让七页都不出纵向滚动条的高度。
+
+        取七页里 `sizeHint` 最高的那页（`QScrollArea` 会把页面撑到它），
+        再加上工具条 / 状态栏 / 标签栏这些固定部分。
+        """
+        need = 0
+        for index in range(self.tabs.count()):
+            area = self.tabs.widget(index)
+            page = area.widget() if isinstance(area, QScrollArea) else area
+            if page is not None:
+                need = max(need, page.sizeHint().height())
+        chrome = (self.toolbar.sizeHint().height() + STATUS_BAR_PX
+                  + self.tabs.tabBar().sizeHint().height() + 1)
+        return need + chrome
+
     def _fit_window(self) -> None:
         """把窗口套到「帧 × z」上；**用户拖过之后就不再动**（`32-…` §0.3 / §4.3）。
 
@@ -2930,6 +3317,11 @@ class ConsoleWindow(QMainWindow):
         drawer = self.drawer.width() if self._drawer_open else 0
         chrome_h = self.toolbar.sizeHint().height() + STATUS_BAR_PX + 24
         w, h = hint.width() + drawer, hint.height() + chrome_h
+        # U4b 0.2：默认窗口（用户没拖过）要让七页都不出纵向滚动条。
+        # 滚动区把页面最小高度从窗口最小高度里解耦了，所以这里显式把高度取到
+        # 「最高的那页的最小高度 + 工具条/状态栏/标签栏」。
+        if not self._user_sized and not self._height_locked:
+            h = max(h, self._pages_need_height())
         scr = self.screen()
         if scr is not None:                        # 别开出一个比屏还大的窗口
             geo = scr.availableGeometry()
@@ -2961,7 +3353,7 @@ class ConsoleWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, "toolbar"):
             # 1.7：放到事件循环末尾做，避免在 resize 里再触发一次 resize（重入）。
-            QTimer.singleShot(0, self._update_overflow)
+            self._defer_overflow()
         w, h = self.width(), self.height()
         if self._expect_resize:
             self._expect_resize = False
@@ -2983,9 +3375,10 @@ class ConsoleWindow(QMainWindow):
         """首次显示后工具条才有真实宽度，溢出「⋯」要在那一刻再算一次。"""
         super().showEvent(event)
         if hasattr(self, "toolbar"):
-            QTimer.singleShot(0, self._update_overflow)
+            self._defer_overflow()
+            self._defer_overflow()
             # 第一趟可能量到还没套上皮肤的宽度；布局稳定后再算一次（1.7 重入保护不变）。
-            QTimer.singleShot(150, self._update_overflow)
+            self._defer_overflow(150)
         if not self._initial_clamped:
             self._initial_clamped = True
             self._clamp_to_screen()

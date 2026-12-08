@@ -161,7 +161,7 @@ class TestFreshUiFlow(unittest.TestCase):
             "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
                            "reconnect": {"enabled": False}},
             "display": {"frame_poll_ms": 200}}, profiles=[], user_path=os.devnull)
-        self.win = W.ConsoleWindow(cfg, Session(cfg), "x6pro")
+        self.win = W.ConsoleWindow(cfg, Session(cfg), "x6pro", autostart=False)
         self.win._probe_timer.stop()
         self.win._serial_timer.stop()
         self.win._rate_timer.stop()

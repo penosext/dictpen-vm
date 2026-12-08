@@ -80,11 +80,11 @@ QWidget { color: @text; font-family: @ui; font-size: @fs; }
 
 /* ---- 工具条：动词都在这里，收敛成一行 ---- */
 QToolBar { background: @bg; border: 0; border-bottom: 1px solid @hairline;
-           padding: @sp_4 @sp_8; spacing: @sp_4; }
-QToolBar::separator { background: @hairline; width: 1px; margin: @sp_4 @sp_8; }
+           padding: @sp_4 @sp_4; spacing: 0; }
+QToolBar::separator { background: @hairline; width: 1px; margin: @sp_4 @sp_4; }
 QToolBar QToolButton { color: @text; background: transparent;
                        border: 1px solid transparent; border-radius: 6px;
-                       padding: @sp_4 @sp_12; min-height: @control_min; }
+                       padding: @sp_4 @sp_4; min-height: @control_min; }
 QToolBar QToolButton:hover { background: @bg_raised; border-color: @hairline; }
 QToolBar QToolButton:pressed { background: @bg_press; }
 QToolBar QToolButton:checked { color: @text; background: @bg_raised;
@@ -99,8 +99,12 @@ QStatusBar { background: @bg_panel; border-top: 1px solid @hairline; }
 QStatusBar::item { border: 0; }
 QStatusBar QLabel { color: @text_muted; font-size: @fs_small; padding-left: @sp_8; }
 
-/* `39` §2 #3：工具条里那条"我们自己量的"取帧读数 —— 弱化到不抢动词 */
+/* `39` §2 #3：我们自己量的取帧读数 —— 弱化到不抢动词（U4b 起在状态栏右侧） */
 QLabel#rate { color: @text_faint; font-size: @fs_small; padding-right: @sp_12; }
+/* U4b 1.3：状态栏徽标 = 圆点 + 文字；圆点不吃 QLabel 的左内边距。 */
+QStatusBar QLabel#statusDot { padding: 0; }
+QStatusBar QLabel#statusBadgeText { padding-left: 0; }
+QStatusBar QWidget#statusBadges { background: transparent; }
 
 /* ---- 右抽屉：标签页当"分段控件"用 ---- */
 QWidget#drawer { background: @bg_panel; border-left: 1px solid @hairline; }

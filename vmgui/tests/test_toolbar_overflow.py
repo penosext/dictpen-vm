@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import random
 import unittest
 from unittest import mock
 
@@ -16,14 +17,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QToolButton  # noqa: E402
+from PySide6.QtWidgets import QToolButton  # noqa: E402
 
-from vmgui.config import Config  # noqa: E402
 from vmgui.console import texts as T  # noqa: E402
-from vmgui.console import theme  # noqa: E402
 from vmgui.console import window as W  # noqa: E402
 from vmgui.core import rules as R  # noqa: E402
-from vmgui.core.session import Session  # noqa: E402
+from vmgui.tests.window_base import WindowTestBase  # noqa: E402
 
 # 工具条里的“可命名项”按视觉顺序排列（分隔线与右侧读数不在表里）。
 ITEM_NAMES = ("btn_pack", "btn_start", "act_fast", "act_fast_save",
@@ -49,83 +48,34 @@ TEXTS = {
     "act_drawer": "右侧栏",
 }
 
-# 收起优先级（1.7）：这四组按序整组收起。
+# 收起优先级（U4b 2.1）：这四组按序整组收起。
 GROUPS = (
     ("act_escape", "home", "vol_down", "vol_up"),
-    ("btn_zoom",),
-    ("act_shot", "chk_pause"),
+    ("btn_zoom", "act_shot", "chk_pause"),
     ("act_fast", "act_fast_save", "act_restart"),
 )
 
 # 宽度表：{窗口宽: 被收起的项集合}。数值在实现后按实测钉住（离屏字体固定）。
 CASES_DPR1 = {
     900: {"act_escape", "home", "vol_down", "vol_up", "btn_zoom",
-          "act_shot", "chk_pause", "act_fast", "act_fast_save", "act_restart"},
-    1024: {"act_escape", "home", "vol_down", "vol_up", "btn_zoom",
-           "act_shot", "chk_pause"},
-    1280: {"act_escape", "home", "vol_down", "vol_up", "btn_zoom"},
+          "act_shot", "chk_pause"},
+    1024: {"act_escape", "home", "vol_down", "vol_up"},
+    1280: set(),
     1920: set(),
 }
 CASES_DPR15 = {
     900: {"act_escape", "home", "vol_down", "vol_up", "btn_zoom",
-          "act_shot", "chk_pause", "act_fast", "act_fast_save", "act_restart"},
-    1024: {"act_escape", "home", "vol_down", "vol_up", "btn_zoom",
-           "act_shot", "chk_pause"},
-    1280: {"act_escape", "home", "vol_down", "vol_up", "btn_zoom"},
+          "act_shot", "chk_pause"},
+    1024: {"act_escape", "home", "vol_down", "vol_up"},
+    1280: set(),
     1920: set(),
 }
 
 
-class Base(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-        # 生产窗口一定套 theme；宽度表必须按带皮肤的字体/内边距来钉。
-        cls._old_css = cls.app.styleSheet()
-        cls.app.setStyleSheet(theme.stylesheet())
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.app.setStyleSheet(cls._old_css)
-
-    def setUp(self):
-        self._saved = {n: getattr(W.harness, n) for n in
-                       ("packs_state", "panel", "vm_running", "current_pack",
-                        "fast_status", "state_image", "scan_enabled")}
-        W.harness.packs_state = lambda: "fresh"
-        W.harness.panel = lambda pack: (960, 480)
-        W.harness.vm_running = lambda: False
-        W.harness.current_pack = lambda: "p5"
-        W.harness.fast_status = lambda pack: {"ready": False, "pack": pack}
-        W.harness.state_image = lambda pack: ("state-p5.img", 1024)
-        W.harness.scan_enabled = lambda: True
-        self.addCleanup(self._restore)
-
-    def _restore(self):
-        for name, fn in self._saved.items():
-            setattr(W.harness, name, fn)
-
+class Base(WindowTestBase):
     def _window(self, width=1280, height=820):
-        cfg = Config.load(cli_overrides={
-            "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
-                           "reconnect": {"enabled": False}},
-            "display": {"frame_poll_ms": 200}}, profiles=[], user_path=os.devnull)
-        win = W.ConsoleWindow(cfg, Session(cfg), "p5")
-        for timer in (win._probe_timer, win._serial_timer, win._rate_timer):
-            timer.stop()
-        # `__init__` 里排了一个 singleShot(_kick_probe)，它抓的是**原方法**；不挡住就会
-        # 在 qWait 里真跑一轮探针，decision 到达后把「关机」置灰 —— 于是焦点链断言偶发失败。
-        win._probe_busy = True
-        win._kick_probe = lambda: None
-        win._packs = [{"name": "p5", "ready": True, "panel": [960, 480],
-                       "runtime": "rockchip-linux-ext4"}]
-        win.resize(width, height)
-        win.show()
-        win.activateWindow()
-        QTest.qWait(80)
-        self.addCleanup(win.close)
-        self.addCleanup(win.deleteLater)
-        return win
+        return self.make_window(width=width, height=height,
+                                apply_decision=False)
 
     def _visible(self, win):
         actions = set(win.toolbar.actions())
@@ -308,6 +258,54 @@ class TestOverflow(Base):
         else:
             self.fail("「返回」没进 ⋯ 菜单")
         self.assertEqual(len(calls), 1, "⋯ 菜单项没有调用工具条上的同一个处理函数")
+
+
+class TestRandomWalk(Base):
+    """U4b 0.3：宽度随机游走 300 步，每一步都满足溢出不变式。"""
+
+    def _expected(self, win, widths):
+        candidates = [set()]
+        acc = set()
+        for group in W.OVERFLOW_GROUPS:
+            acc |= set(group)
+            candidates.append(set(acc))
+        for collapsed in candidates:
+            if win._need_width(widths, collapsed) <= win.toolbar.width():
+                return collapsed
+        return candidates[-1]
+
+    def test_random_walk(self):
+        win = self._window(1280)
+        rng = random.Random(20261206)
+        width = 1280
+        for step in range(300):
+            width = max(900, min(2000, width + rng.randint(-250, 250)))
+            win.resize(width, 820)
+            self.app.processEvents()
+            QTest.qWait(5)
+            widths = win._item_widths()
+            win._update_overflow()
+            self.app.processEvents()
+            expected = self._expected(win, widths)
+            collapsed = set(ITEM_NAMES) - set(self._visible(win))
+            msg = f"step={step} width={width}"
+            self.assertEqual(collapsed, expected, msg)
+            self.assertEqual(win._overflow_collapsed, expected, msg)
+            self.assertEqual(bool(collapsed), win.btn_overflow.isVisible(), msg)
+            menu = [a.text() for a in win.overflow_menu.actions()
+                    if not a.isSeparator()]
+            want_menu = [TEXTS[n] if n != "btn_zoom" else TEXTS["btn_zoom"]
+                         for n in win._tb_order if n in expected]
+            self.assertEqual(menu, want_menu, msg)
+            for name in expected:
+                if name != "btn_zoom":
+                    self.assertIs(win.overflow_menu.actions()[
+                        menu.index(TEXTS[name])], win._tb_actions[name], msg)
+            self.assertEqual(set(self._visible(win)) | collapsed,
+                             set(ITEM_NAMES), msg)
+            ext = win.toolbar.findChild(QToolButton, "qt_toolbar_ext_button")
+            if ext is not None:
+                self.assertFalse(ext.isVisible(), msg)
 
 
 class TestKeyboard(Base):
