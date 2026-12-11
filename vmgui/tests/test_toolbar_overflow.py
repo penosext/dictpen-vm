@@ -15,7 +15,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QToolButton  # noqa: E402
 
@@ -186,6 +186,42 @@ class _SyncThread:
     def is_alive(self):
         return False
 
+    def join(self, timeout=None):
+        return None
+
+
+def _visible_separators(win):
+    out = []
+    for index, action in enumerate(win._tb_separators):
+        if not action.isVisible():
+            continue
+        widget = win.toolbar.widgetForAction(action)
+        if widget is not None and widget.isVisible():
+            out.append(index + 1)
+    return out
+
+
+def _expected_separators(collapsed):
+    """U4c H2.2：只在两侧都有可见项时画线；尾线与 ⋯ 前的线都不画。"""
+    expected = [1]
+    if not set(W.OVERFLOW_GROUPS[0]) <= collapsed:
+        expected.append(2)
+    if not set(W.OVERFLOW_GROUPS[1]) <= collapsed:
+        expected.append(3)
+    return expected
+
+
+def _has_item_between(win, x1, x2):
+    for name, action in win._tb_actions.items():
+        if action.isSeparator() or name in ("spacer", "btn_overflow"):
+            continue
+        widget = win.toolbar.widgetForAction(action)
+        if widget is None or not widget.isVisible():
+            continue
+        if x1 < widget.geometry().center().x() < x2:
+            return True
+    return False
+
 
 class TestOverflow(Base):
     def test_width_table(self):
@@ -260,6 +296,40 @@ class TestOverflow(Base):
         self.assertEqual(len(calls), 1, "⋯ 菜单项没有调用工具条上的同一个处理函数")
 
 
+class TestSeparatorInvariants(Base):
+    """U4c H2.3：900/1024/1280/1920 × {运行, 停止} 的 ⋯ 与分隔线不变式。"""
+
+    def test_width_table(self):
+        for running in (True, False):
+            win = self.make_window(running=running, width=1280, height=820)
+            for width in (900, 1024, 1280, 1920):
+                with self.subTest(width=width, running=running):
+                    win.resize(width, 820)
+                    QTest.qWait(120)
+                    win._update_overflow()
+                    self.app.processEvents()
+                    QTest.qWait(30)
+                    collapsed = win._overflow_collapsed
+                    self.assertEqual(win.btn_overflow.isVisible(),
+                                     bool(collapsed),
+                                     "没有收起项时 ⋯ 不可见")
+                    visible = _visible_separators(win)
+                    self.assertEqual(visible, _expected_separators(collapsed),
+                                     "可见分隔线与分组边界不符")
+                    self.assertNotIn(4, visible, "工具条尾部不许有分隔线")
+                    self.assertNotIn(5, visible, "⋯ 前不许有分隔线")
+                    xs = []
+                    for index in visible:
+                        widget = win.toolbar.widgetForAction(
+                            win._tb_separators[index - 1])
+                        xs.append(widget.geometry().center().x())
+                    for first, second in zip(xs, xs[1:]):
+                        self.assertTrue(
+                            _has_item_between(win, first, second),
+                            f"分隔线 {first} 与 {second} 之间只有空白，算相邻双线")
+            win.close()
+
+
 class TestRandomWalk(Base):
     """U4b 0.3：宽度随机游走 300 步，每一步都满足溢出不变式。"""
 
@@ -286,6 +356,7 @@ class TestRandomWalk(Base):
             widths = win._item_widths()
             win._update_overflow()
             self.app.processEvents()
+            QTest.qWait(20)
             expected = self._expected(win, widths)
             collapsed = set(ITEM_NAMES) - set(self._visible(win))
             msg = f"step={step} width={width}"
@@ -303,9 +374,67 @@ class TestRandomWalk(Base):
                         menu.index(TEXTS[name])], win._tb_actions[name], msg)
             self.assertEqual(set(self._visible(win)) | collapsed,
                              set(ITEM_NAMES), msg)
+            visible_seps = _visible_separators(win)
+            self.assertEqual(visible_seps, _expected_separators(collapsed), msg)
+            self.assertNotIn(4, visible_seps, msg)
+            self.assertNotIn(5, visible_seps, msg)
+            sep_xs = []
+            for index in visible_seps:
+                widget = win.toolbar.widgetForAction(
+                    win._tb_separators[index - 1])
+                sep_xs.append(widget.geometry().center().x())
+            for first, second in zip(sep_xs, sep_xs[1:]):
+                self.assertTrue(_has_item_between(win, first, second), msg)
             ext = win.toolbar.findChild(QToolButton, "qt_toolbar_ext_button")
             if ext is not None:
                 self.assertFalse(ext.isVisible(), msg)
+
+
+class _HideCounter(QObject):
+    """U4c E1：数每个工具条控件的 Hide 事件。"""
+
+    def __init__(self):
+        super().__init__()
+        self.counts = {}
+        self.names = {}
+
+    def watch(self, name, widget):
+        self.names[widget] = name
+        widget.installEventFilter(self)
+
+    def eventFilter(self, obj, event):                        # noqa: N802
+        if event.type() == QEvent.Hide:
+            name = self.names.get(obj, "?")
+            self.counts[name] = self.counts.get(name, 0) + 1
+        return False
+
+
+class TestNoFlicker(Base):
+    """U4c E1：900→2000→900 每 20 px 一步，不该收起的控件 Hide 计数必须为 0。"""
+
+    def test_no_hide_events_during_width_sweep(self):
+        win = self._window(900)
+        counter = _HideCounter()
+        widgets = {}
+        for name in ITEM_NAMES:
+            if name not in win._tb_actions:
+                continue
+            widget = win.toolbar.widgetForAction(win._tb_actions[name])
+            if widget is None:
+                continue
+            widgets[name] = widget
+            counter.watch(name, widget)
+        violations = []
+        widths = list(range(900, 2001, 20)) + list(range(2000, 899, -20))
+        for width in widths:
+            counter.counts = {}
+            win.resize(width, 820)
+            self.app.processEvents()
+            QTest.qWait(20)
+            for name, widget in widgets.items():
+                if widget.isVisible() and counter.counts.get(name):
+                    violations.append((width, name, counter.counts[name]))
+        self.assertEqual(violations, [], "宽度扫描中出现了瞬时隐藏（闪烁）")
 
 
 class TestKeyboard(Base):

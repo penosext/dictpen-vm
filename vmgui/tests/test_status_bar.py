@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -174,6 +175,79 @@ class TestRender(WindowTestBase):
                     self.assertTrue(win.statusBar().toolTip(),
                                     "被收起的项必须并入一个 tooltip")
 
+
+class TestWarnBadgesAlwaysVisible(WindowTestBase):
+    """U4c D2：900/1024/1280 × {warn, bad, ok, unknown} 的可见集合。"""
+
+    TEXTS = {"warn": "状态盘 97%", "bad": "画面未连接",
+             "ok": T.STATUS_DIAG_BADGE_LABEL,
+             "unknown": T.STATUS_DIAG_EMPTY_STATE}
+
+    def _window(self, items):
+        win = self.make_window(running=True, width=1280, height=900)
+        patcher = mock.patch.object(W, "status_items", return_value=items)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        win._render_status(R.Decision(R.VIEW_NONE))
+        self.app.processEvents()
+        return win
+
+    def _items(self, state, text=None):
+        return [W.Item("right", "zoom", "0.9×", "none", "", 20),
+                W.Item("right", "rate", "画面间隔 220 ms", "none", "", 40),
+                W.Item("right", "badge", text or self.TEXTS[state],
+                       state, "明细", 10)]
+
+    def _visible(self, win, state):
+        """按徽标控件本身的可见性判断（旧实现整盒收起时也是 False）。"""
+        text = self.TEXTS[state]
+        for badge in win._status_badges:
+            if badge.text.text() == text:
+                return badge.isVisible()
+        return False
+
+    def test_visible_set_table(self):
+        table = {
+            900: {"warn": True, "bad": True, "ok": False, "unknown": False},
+            1024: {"warn": True, "bad": True, "ok": False, "unknown": False},
+            1280: {"warn": True, "bad": True, "ok": True, "unknown": True},
+        }
+        for width, want in table.items():
+            for state in ("warn", "bad", "ok", "unknown"):
+                with self.subTest(width=width, state=state):
+                    win = self._window(self._items(state))
+                    win.resize(width, 900)
+                    self.app.processEvents()
+                    QTest.qWait(60)
+                    win._update_status_collapse()
+                    self.assertEqual(self._visible(win, state), want[state],
+                                     f"{width} 宽下 {state} 徽标可见性不符")
+
+    def test_warn_badges_merge_into_one_badge(self):
+        items = [W.Item("right", "rate", "画面间隔 220 ms", "none", "", 40)]
+        for i in range(8):
+            items.append(W.Item("right", "badge",
+                                f"第 {i} 项很长很长的警告文字内容",
+                                "warn", f"明细 {i}", 10))
+        win = self._window(items)
+        win.resize(900, 900)
+        self.app.processEvents()
+        QTest.qWait(60)
+        win._update_status_collapse()
+        self.assertTrue(win.merged_warn.isVisible())
+        self.assertEqual(win.merged_warn.text.text(),
+                         T.status_warnings_merged(8))
+        self.assertEqual(len(win.merged_warn.toolTip().splitlines()), 8)
+        for badge in win._warn_badges:
+            self.assertFalse(badge.isVisible())
+
+        # 变宽后必须解开合并（否则就永远只显示一枚）。
+        win.resize(1920, 900)
+        self.app.processEvents()
+        QTest.qWait(60)
+        win._update_status_collapse()
+        self.assertFalse(win.merged_warn.isVisible())
+        self.assertTrue(all(b.isVisible() for b in win._warn_badges))
 
 if __name__ == "__main__":
     unittest.main()

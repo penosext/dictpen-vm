@@ -257,19 +257,24 @@ QLabel#spaceNote { color: @text_muted; font-size: @fs_small;
                    padding: 0 0 @sp_8 0; border-bottom: 1px solid @hairline; }
 
 /* ---- 滚动条 / 提示 / 菜单 ---- */
+/* U4c H1：QScrollArea 的容器与视口必须有令牌底色 —— 离屏/真实平台默认调色板的
+   Window 是浅灰，页面底部会露出一条浅灰横带。 */
+QScrollArea#pageScroll { background: @bg_panel; border: 0; }
+QScrollArea#pageScroll > QWidget#qt_scrollarea_viewport { background: @bg_panel; }
+QWidget[pageSurface="panel"] { background: @bg_panel; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
 QScrollBar::handle:vertical { background: @scrollbar; border-radius: 5px;
                               min-height: @sp_24; }
 QScrollBar::handle:vertical:hover { background: @hairline_hi; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: @bg_panel; }
 /* U4a.1 B2：横向滚动条也用同一套令牌，别让 QScrollArea 露出白色默认条 */
 QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }
 QScrollBar::handle:horizontal { background: @scrollbar; border-radius: 5px;
                                 min-width: @sp_24; }
 QScrollBar::handle:horizontal:hover { background: @hairline_hi; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: @bg_panel; }
 QToolTip { background: @bg_tooltip; color: @text; border: 1px solid @hairline;
            padding: @sp_4 @sp_8; }
 QMenu { background: @bg_panel; color: @text; border: 1px solid @hairline;

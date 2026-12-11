@@ -184,9 +184,9 @@ class TestHeightFloor(Base):
 
 
 class TestDefaultSize(Base):
-    """U4b 0.2：用户没拖过窗口时，七页都不出纵向滚动条。"""
+    """U4c B1：默认窗口不撑高，最多占可用高 85%；纵向溢出要可列出，横向不允许。"""
 
-    def test_no_vertical_scrollbar_at_default_size(self):
+    def test_default_size_respects_85_percent_and_no_horizontal_scroll(self):
         win = self._window(running=True, show=False, do_resize=False)
         win.screen = lambda: FakeScreen(1920, 1080)
         win.show()
@@ -196,15 +196,15 @@ class TestDefaultSize(Base):
         self.app.processEvents()
         QTest.qWait(300)
         self.assertFalse(win._user_sized, "默认窗口不应被当成用户调整过")
-        bad = []
+        self.assertLessEqual(win.height(), int(1080 * 0.85),
+                             "默认窗口超过了可用高 85%")
+        horizontal = []
         for index, name, page in self._pages(win):
             win.tabs.setCurrentIndex(index)
             QTest.qWait(120)
-            bar = page.verticalScrollBar()
-            if bar.maximum() > 0:
-                bad.append(f"{name}: 溢出 {bar.maximum()} px "
-                           f"(视口 {page.viewport().height()} px)")
-        self.assertEqual(bad, [], "默认窗口下仍出纵向滚动条：\n" + "\n".join(bad))
+            if page.horizontalScrollBar().maximum() > 0:
+                horizontal.append(f"{name}: 横向 {page.horizontalScrollBar().maximum()} px")
+        self.assertEqual(horizontal, [], "默认窗口出现横向滚动：\n" + "\n".join(horizontal))
 
 
 class TestScroll(Base):

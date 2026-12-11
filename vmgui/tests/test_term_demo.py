@@ -2,6 +2,7 @@
 import os
 import threading
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -9,6 +10,7 @@ from PySide6.QtCore import QThread, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from vmgui.console import term_demo as TD
 from vmgui.console.term_demo import DemoWindow
 from vmgui.console.term_view import TerminalView
 
@@ -49,6 +51,18 @@ class TestDemoWindow(unittest.TestCase):
         win.view = view
         win.close()
         self.assertTrue(view.called)
+
+
+class TestSshTitle(unittest.TestCase):
+    """U4c F2：标题用 harness 当前固件包，不写死 p5。"""
+
+    def test_title_follows_current_pack(self):
+        with mock.patch.object(TD, "current_pack", return_value="x5pro"):
+            self.assertEqual(TD.ssh_title(), "终端演示 — x5pro")
+
+    def test_title_falls_back_when_no_pack(self):
+        with mock.patch.object(TD, "current_pack", return_value=""):
+            self.assertEqual(TD.ssh_title(), "终端演示 — 固件包")
 
 
 if __name__ == "__main__":

@@ -585,9 +585,14 @@ STATUS_VM_STARTING_STATE = '启动中'
 STATUS_VM_UPTIME_UNKNOWN_LABEL = '未知'
 STATUS_DIAG_BADGE_LABEL = '诊断'
 STATUS_DIAG_EMPTY_STATE = '诊断 暂无数据'
-STATUS_QMP_TAKEOVER_TIP = '点「接管」结束占用；点「只看」不动它'
+STATUS_QMP_TAKEOVER_TIP = '点「接管」结束占用；点「只看不动」不动它'
 STATUS_DIAG_TOUCH_CLOSED_TIP = '界面已启动，但没有进程打开触摸节点'
 STATUS_APPS_OK_LOG = '应用 都在'
+
+
+def status_warnings_merged(n):
+    """U4c D1：窄窗里 warn/bad 徽标放不下时合并成一枚；tooltip 列明细。"""
+    return f'{n} 项警告'
 
 
 def status_pack_item_line(pack_name):

@@ -45,6 +45,7 @@ ENV = {
     "token": "4 分",
     "waited_text": "已等 38 秒",
     "pct": 97,
+    "n": 3,
     "core_count": 626,
     "app_count": 5,
 }

@@ -15,6 +15,22 @@ FIX = ROOT / "vmgui" / "tests" / "fixtures" / "term"
 # T2.1 E1：截图是渲染产物，不进仓库；vm/ 已被 .gitignore 覆盖。
 OUT = ROOT / "vm" / "scratch" / "term-shots"
 
+FONT_FILES = (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\msyhbd.ttc",
+              r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\consola.ttf")
+
+
+def _load_render_fonts(app, err) -> None:
+    """U4c H3.1：渲染前注册中文字体；缺字直接失败，别再输出一屏方框。"""
+    from PySide6.QtGui import QFontDatabase, QFontMetrics
+
+    for path in FONT_FILES:
+        if os.path.exists(path):
+            QFontDatabase.addApplicationFont(path)
+    if not QFontMetrics(app.font()).inFontUcs4(ord("中")):
+        print("渲染字体不可用：中文会变成方框，请检查 msyh.ttc 是否注册成功",
+              file=err)
+        raise SystemExit(2)
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
@@ -41,6 +57,7 @@ def main(argv=None) -> int:
         TerminalView.ANCHOR_CELLS = args.anchor
 
     app = QApplication([])
+    _load_render_fonts(app, sys.stderr)
     OUT.mkdir(parents=True, exist_ok=True)
     scale = args.scale or 1.0
 

@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFile
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QSizePolicy, QStackedWidget, QStatusBar,
                                QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
-                               QWidgetAction, QFrame, QScrollArea)
+                               QWidgetAction, QFrame, QScrollArea, QGridLayout)
 
 from ..backends.base import BUTTON_LEFT, BUTTON_RIGHT
 from ..core import events as ev
@@ -108,6 +108,7 @@ TOOLTIPS = {T.TB_START_BTN: T.TIP_START_TIP,
 # U4a 1.6 / 0.3：窗口最小宽度与对话框最小宽度（逻辑像素）。
 WINDOW_MIN_WIDTH = 900
 WINDOW_MIN_HEIGHT = 420
+DEFAULT_HEIGHT_RATIO = 0.85   # 默认窗口最多占可用高 85%，给标题栏/任务栏留余量
 DIALOG_MIN_WIDTH = 480
 
 # U4a 1.7 / U4b 2.1：溢出收起的优先级 —— 整组依次收起，前一组收完还不够才动下一组。
@@ -1068,8 +1069,20 @@ class ConsoleWindow(QMainWindow):
             elif not want and action in present:
                 tb.removeAction(action)
 
+    def _tb_action_for(self, name):
+        """`_tb_order` 里的名字 → QAction（分隔线也在 `_tb_order` 里）。"""
+        action = self._tb_actions.get(name)
+        if action is not None:
+            return action
+        if name.startswith("sep"):
+            try:
+                return self._tb_separators[int(name[3:]) - 1]
+            except (ValueError, IndexError):
+                return None
+        return None
+
     def _insert_toolbar_action(self, name, action) -> None:
-        """按 `_tb_order` 的原位插回去，保持分组顺序。"""
+        """按 `_tb_order` 的原位插回去，保持分组顺序（含分隔线边界）。"""
         tb = self.toolbar
         try:
             pos = self._tb_order.index(name)
@@ -1078,7 +1091,9 @@ class ConsoleWindow(QMainWindow):
             return
         present = set(tb.actions())
         for later in self._tb_order[pos + 1:]:
-            nxt = self._tb_actions.get(later)
+            # 分隔线也要当锚点：否则收起后再放回来，动作会插到分组分隔线的另一边，
+            # 视觉上变成「两条相邻分隔线」。
+            nxt = self._tb_action_for(later)
             if nxt is not None and nxt in present:
                 tb.insertAction(nxt, action)
                 return
@@ -1101,13 +1116,17 @@ class ConsoleWindow(QMainWindow):
         self._tb_actions["btn_overflow"].setVisible(bool(sig))
 
     def _sync_separators(self, collapsed) -> None:
-        """收起后不留双线：只有两侧都还有可见项时才画分隔线。"""
+        """U4c H2.2：只在两侧都有可见项时画分隔线。
+
+        sep4 在「右侧栏」之后只剩弹性空白（尾部线），sep5 在 ⋯ 之前 ——
+        两条都不许出现；sep2/sep3 跟着相邻分组一起收。
+        """
         nav = not set(OVERFLOW_GROUPS[0]) <= collapsed
         screen = not set(OVERFLOW_GROUPS[1]) <= collapsed
-        vis = (True, nav, screen, True, bool(collapsed))
+        vis = (True, nav, screen, False, False)
         for action, on in zip(self._tb_separators, vis):
             action.setVisible(on)
-        self._sep_overflow.setVisible(bool(collapsed))
+        self._sep_overflow.setVisible(False)
 
     def _hide_ext_button(self) -> None:
         """Qt 自带的扩展按钮任何宽度都不许出现（1.7）。
@@ -1333,15 +1352,29 @@ class ConsoleWindow(QMainWindow):
         self._badges_lay = QHBoxLayout(self.badges_box)
         self._badges_lay.setContentsMargins(0, 0, 0, 0)
         self._badges_lay.setSpacing(8)
+        # U4c D1：warn/bad 单独一只盒子 —— 窄窗只收 dismissible 的诊断，
+        # 这类警告任何宽度都留在状态栏上（放不下才合并）。
+        self.warn_box = QWidget()
+        self.warn_box.setObjectName("statusWarnings")
+        self._warn_lay = QHBoxLayout(self.warn_box)
+        self._warn_lay.setContentsMargins(0, 0, 0, 0)
+        self._warn_lay.setSpacing(8)
+        self.merged_warn = StatusBadge()
+        self.merged_warn.setVisible(False)
+        self._warn_lay.addWidget(self.merged_warn)
         self._status_badges = []
+        self._warn_badges = []
+        self._warn_texts = []
+        self._diag_present = False
         self._status_widget_items = {}
         self._status_dec = None
 
-        # 视觉顺序（左→右）：画面间隔 · 画面尺寸 · 倍率 · 徽标区。
+        # 视觉顺序（左→右）：画面间隔 · 画面尺寸 · 倍率 · 警告 · 诊断。
         right.addWidget(self.lbl_rate)
         right.addWidget(self.lbl_frame_size)
         right.addWidget(self.frame_badge)
         right.addWidget(self.lbl_zoom)
+        right.addWidget(self.warn_box)
         right.addWidget(self.badges_box)
         bar.addPermanentWidget(self.status_right, 0)
         self.setStatusBar(bar)
@@ -1379,9 +1412,16 @@ class ConsoleWindow(QMainWindow):
 
     def _clear_badges(self) -> None:
         for badge in self._status_badges:
-            self._badges_lay.removeWidget(badge)
+            layout = (self._warn_lay if badge.parentWidget() is self.warn_box
+                      else self._badges_lay)
+            layout.removeWidget(badge)
             badge.deleteLater()
         self._status_badges = []
+        self._warn_badges = []
+        self._warn_texts = []
+        self._diag_present = False
+        self.merged_warn.setVisible(False)
+        self.warn_box.setVisible(False)
 
     def _render_status(self, dec: R.Decision) -> None:
         """U4b 1.1：窗口只渲染 `status_items()` 的结果。"""
@@ -1424,24 +1464,38 @@ class ConsoleWindow(QMainWindow):
             self._status_widget_items[self.lbl_rate] = rate.text
 
         self._clear_badges()
-        texts = []
+        warn_texts = []
+        diag = []
         for item in right:
             if item.kind != "badge":
                 continue
             badge = StatusBadge(item.text, item.state)
             badge.setToolTip(item.tooltip)
-            self._badges_lay.addWidget(badge)
+            if item.state in ("warn", "bad"):
+                self._warn_lay.addWidget(badge)
+                self._warn_badges.append(badge)
+                warn_texts.append(item.text)
+            else:
+                self._badges_lay.addWidget(badge)
+                diag.append(item.text)
             self._status_badges.append(badge)
-            texts.append(item.text)
-        self.badges_box.setVisible(bool(self._status_badges))
-        if texts:
-            self._status_widget_items[self.badges_box] = " · ".join(texts)
+        self._warn_texts = warn_texts
+        self._diag_present = bool(diag)
+        self.warn_box.setVisible(bool(self._warn_badges))
+        self.badges_box.setVisible(bool(diag))
+        if warn_texts:
+            self._status_widget_items[self.warn_box] = " · ".join(warn_texts)
+        if diag:
+            self._status_widget_items[self.badges_box] = " · ".join(diag)
         self._update_status_collapse()
 
     def _status_groups(self):
-        """按收起优先级（小 → 大）列出**当前有内容**的右侧组。"""
+        """按收起优先级（小 → 大）列出**当前有内容且可收**的右侧组。
+
+        U4c D1：warn/bad 徽标不在可收清单里 —— 它们在任何宽度都留着。
+        """
         groups = []
-        if self._status_badges:
+        if self._diag_present:
             groups.append((10, [self.badges_box]))
         if self.lbl_zoom.text():
             groups.append((20, [self.lbl_zoom]))
@@ -1454,8 +1508,9 @@ class ConsoleWindow(QMainWindow):
         return groups
 
     def _update_status_collapse(self) -> None:
-        """U4b 1.5：窄窗按优先级收起：徽标 → 倍率 → 尺寸 → 画面间隔。
+        """U4c D1：窄窗按优先级收起：诊断（ok/unknown）→ 倍率 → 画面尺寸。
 
+        warn/bad 徽标不参与收起；实在放不下时合并成一枚「N 项警告」。
         先按宽度档位（与测试宽度表一致），仍放不下再按同一优先级继续收。
         """
         if not hasattr(self, "status_right"):
@@ -1465,6 +1520,7 @@ class ConsoleWindow(QMainWindow):
             return
         self.status_right.layout().activate()
         self.badges_box.layout().activate()
+        self.warn_box.layout().activate()
         width = self.statusBar().width()
         limits = {10: 1280, 20: 1024, 30: 900}
         hidden = []
@@ -1494,7 +1550,26 @@ class ConsoleWindow(QMainWindow):
                     text = self._status_widget_items.get(widget, "")
                     if text:
                         hidden.append(text)
+        self._fit_warn_badges(avail)
         self.statusBar().setToolTip(" · ".join(hidden))
+
+    def _fit_warn_badges(self, avail: int) -> None:
+        """D1：warn/bad 徽标放不下时合并成一枚，tooltip 列明细。"""
+        if not self._warn_badges:
+            self.merged_warn.setVisible(False)
+            return
+        # 先恢复个体再量 —— 否则上一轮的合并会让 sizeHint 偏小，窗口变宽也不解开。
+        self.merged_warn.setVisible(False)
+        for badge in self._warn_badges:
+            badge.setVisible(True)
+        self.warn_box.layout().activate()
+        if self.status_right.sizeHint().width() <= avail:
+            return
+        for badge in self._warn_badges:
+            badge.setVisible(False)
+        self.merged_warn.set_text(T.status_warnings_merged(len(self._warn_badges)))
+        self.merged_warn.setToolTip("\n".join(self._warn_texts))
+        self.merged_warn.setVisible(True)
 
     def _build_drawer(self) -> None:
         """U4a 1.5：顶部杂物区整块删除，右侧栏顶部直接是标签页。
@@ -2026,10 +2101,12 @@ class ConsoleWindow(QMainWindow):
         self.lst_bt.setSelectionMode(QAbstractItemView.SingleSelection)
         self.lst_bt.setToolTip(T.TIP_BT_PAIRED_TIP)
         lay.addWidget(self.lst_bt, 1)
-        row = QHBoxLayout()
+        # 两行三列：六颗按钮横排会把页面最小宽度顶出视口（1284 宽下横向溢出 16 px），
+        # 默认窗口就会出现横向滚动；换行后最窄的 900 窗口也不会横向裁切。
+        row = QGridLayout()
         row.setSpacing(6)
         self._bt_buttons = []
-        for text, tip, slot in (
+        for index, (text, tip, slot) in enumerate((
                 (T.BT_REFRESH_BTN, T.BT_REFRESH_TIP,
                  lambda: self._bt_run("refresh", BT_REPORT_CMD, 40)),
                 (T.BT_POWER_ON_BTN, T.BT_POWER_ON_TIP,
@@ -2039,15 +2116,15 @@ class ConsoleWindow(QMainWindow):
                 (T.BT_SCAN_BTN, T.BT_SCAN_TIP,
                  lambda: self._bt_run("scan", BT_SCAN_CMD, 30)),
                 (T.BT_CONNECT_BTN, T.BT_CONNECT_TIP, self._bt_connect),
-                (T.BT_DISCONNECT_BTN, T.BT_DISCONNECT_TIP, self._bt_disconnect)):
+                (T.BT_DISCONNECT_BTN, T.BT_DISCONNECT_TIP, self._bt_disconnect))):
             b = QPushButton(text)
             b.setToolTip(tip)
             b.clicked.connect(slot)
-            row.addWidget(b)
+            row.addWidget(b, index // 3, index % 3)
             self._bt_buttons.append(b)
         self._bt_buttons[4].setEnabled(False)
         self._bt_buttons[5].setEnabled(False)
-        row.addStretch(1)
+        row.setColumnStretch(3, 1)
         lay.addLayout(row)
         self.bt_out = self._log_pane()
         self.bt_out.setMaximumBlockCount(300)
@@ -2404,6 +2481,10 @@ class ConsoleWindow(QMainWindow):
         area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         # 容器本身不接焦点：Tab 直接走到页面里的控件，别在滚动区上停一下。
         area.setFocusPolicy(Qt.NoFocus)
+        # U4c H1：纯容器页打上标记，由 QSS 给令牌底色（串口/客机应用自带
+        # @bg_sunken 的 QPlainTextEdit 保持自己的底色）。
+        if not isinstance(page, QPlainTextEdit):
+            page.setProperty("pageSurface", "panel")
         area.setWidget(page)
         return area
 
@@ -3317,9 +3398,9 @@ class ConsoleWindow(QMainWindow):
         drawer = self.drawer.width() if self._drawer_open else 0
         chrome_h = self.toolbar.sizeHint().height() + STATUS_BAR_PX + 24
         w, h = hint.width() + drawer, hint.height() + chrome_h
-        # U4b 0.2：默认窗口（用户没拖过）要让七页都不出纵向滚动条。
-        # 滚动区把页面最小高度从窗口最小高度里解耦了，所以这里显式把高度取到
-        # 「最高的那页的最小高度 + 工具条/状态栏/标签栏」。
+        # U4c B1：默认高度取「七页内容所需」与「可用高 × 0.85」的较小值。
+        # 允许默认窗口出现纵向滚动条（U4b 0.2 要的是列出页名与像素，不是把窗口撑高）；
+        # 0.85 的余量同时保证含标题栏的窗口框不越出可用区域。
         if not self._user_sized and not self._height_locked:
             h = max(h, self._pages_need_height())
         scr = self.screen()
@@ -3327,7 +3408,7 @@ class ConsoleWindow(QMainWindow):
             geo = scr.availableGeometry()
             w = min(w, geo.width())
             if not self._height_locked:
-                h = min(h, geo.height())
+                h = min(h, int(geo.height() * DEFAULT_HEIGHT_RATIO))
         if self._height_locked:
             h = self.height()                      # 用户定过高度：只按包改宽度
         if (w, h) == (self.width(), self.height()):
@@ -3384,15 +3465,22 @@ class ConsoleWindow(QMainWindow):
             self._clamp_to_screen()
 
     def _clamp_to_screen(self) -> None:
-        """第一次显示时若比屏幕可用高度还高，先夹到可用高度（B3）。"""
+        """第一次显示时夹到「含标题栏仍不出可用区域」的高度（B1/B3）。
+
+        用户自己拖过高度之后，任何自动逻辑都不再改高度。
+        """
+        if self._user_sized or self._height_locked:
+            return
         scr = self.screen()
         if scr is None:
             return
         avail = scr.availableGeometry().height()
-        if self.height() <= avail:
+        frame_extra = max(0, self.frameGeometry().height() - self.height())
+        avail_client = avail - frame_extra
+        if self.height() <= avail_client:
             return
-        floor = self.minimumSizeHint().height()
-        h = max(floor, avail)
+        floor = max(self.minimumHeight(), self.minimumSizeHint().height())
+        h = max(floor, avail_client)
         self._expect_resize = True
         self._self_size = (self.width(), h)
         self.resize(self.width(), h)

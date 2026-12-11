@@ -38,6 +38,17 @@ class DemoWindow(QMainWindow):
         super().closeEvent(event)
 
 
+def current_pack() -> str:
+    """终端演示连的是 harness 当前的固件包；标题跟着它，不写死 p5。"""
+    from vmgui.console import harness
+
+    return harness.current_pack() or ""
+
+
+def ssh_title() -> str:
+    return f"终端演示 — {current_pack() or '固件包'}"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--fake", nargs="?", const="vi",
@@ -77,7 +88,7 @@ def main(argv=None) -> int:
         win.failed.emit(str(exc))
 
     def gui_ready():
-        win.setWindowTitle("终端演示 — p5")
+        win.setWindowTitle(ssh_title())
 
     def gui_failed(reason):
         win.setWindowTitle(f"连接失败：{reason}")

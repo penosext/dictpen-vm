@@ -1833,7 +1833,7 @@ class TestPackSwitcher(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "vm_running", runs[0])
         self.addCleanup(setattr, W.harness, "current_pack", runs[1])
         self.addCleanup(setattr, W.harness, "stop_vm", runs[2])
-        self.addCleanup(setattr, W, "Thread", runs[3])
+        self.addCleanup(setattr, W.threading, "Thread", runs[3])
         self.addCleanup(setattr, W, "QMessageBox", runs[4])
         stopped = []
         W.harness.stop_vm = lambda force=False: stopped.append(force) or (0, "poweroff ok")
@@ -1877,7 +1877,7 @@ class TestPackSwitcher(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "vm_running", runs[0])
         self.addCleanup(setattr, W.harness, "current_pack", runs[1])
         self.addCleanup(setattr, W.harness, "stop_vm", runs[2])
-        self.addCleanup(setattr, W, "Thread", runs[3])
+        self.addCleanup(setattr, W.threading, "Thread", runs[3])
         self.addCleanup(setattr, W, "QMessageBox", runs[4])
         W.harness.stop_vm = lambda force=False: (1, "guest 不认")
         W.QMessageBox = _make_box("ok")
@@ -1908,7 +1908,7 @@ class TestPackSwitcher(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "vm_running", runs[0])
         self.addCleanup(setattr, W.harness, "current_pack", runs[1])
         self.addCleanup(setattr, W.harness, "stop_vm", runs[2])
-        self.addCleanup(setattr, W, "Thread", runs[3])
+        self.addCleanup(setattr, W.threading, "Thread", runs[3])
         self.addCleanup(setattr, W, "QMessageBox", runs[4])
         saved_start = W.harness.start_vm
         W.harness.start_vm = lambda pack, fresh=False, **k: (0, f"up {pack}")
@@ -1994,6 +1994,9 @@ class TestPackSwitcher(unittest.TestCase):
             def is_alive(self):
                 return False
 
+            def join(self, timeout=None):
+                return None
+
         W.threading.Thread = _Sync
         W.harness.vm_running = lambda: True
         W.harness.current_pack = lambda: "x6pro"
@@ -2045,6 +2048,9 @@ class TestConsoleKeys(unittest.TestCase):
 
             def is_alive(self):
                 return False
+
+            def join(self, timeout=None):
+                return None
 
         def _run(argv, **kw):
             calls.append((list(argv), dict(kw)))
@@ -2191,6 +2197,9 @@ class TestConsoleFast(unittest.TestCase):
 
             def is_alive(self):
                 return False
+
+            def join(self, timeout=None):
+                return None
 
         W.harness.start_vm_fast = lambda pack: (calls.append(pack) or (0, "ok"))
         W.threading.Thread = _Sync
@@ -2434,6 +2443,9 @@ class TestConsolePointerBounds(unittest.TestCase):
             def start(self):
                 if self._t:
                     self._t(*self._a, **self._k)
+
+            def join(self, timeout=None):
+                return None
 
         W.threading.Thread = _Sync
         W.time.sleep = lambda _s: None
@@ -2950,6 +2962,31 @@ class TestIdlePolling(unittest.TestCase):
     def test_idle_never_faster_than_normal(self):
         b = self._backend(poll=200, idle=30)
         self.assertAlmostEqual(b._idle_poll_s, 0.2, msg="静止节奏不能比正常节奏还快")
+
+    def test_stop_joins_the_frame_thread(self):
+        """收尾路径必须 join 取帧线程；桩线程只记 join，不跑真网络。"""
+        from vmgui.backends import qmp as QMP
+
+        class _Sync:
+            def __init__(self, target=None, args=(), kwargs=None, **_ignored):
+                self._t = target
+                self.joined = []
+
+            def start(self):
+                pass
+
+            def is_alive(self):
+                return True
+
+            def join(self, timeout=None):
+                self.joined.append(timeout)
+
+        backend = self._backend()
+        with mock.patch.object(QMP.threading, "Thread", _Sync):
+            backend.start()
+            stub = backend._thread
+            backend.stop()
+        self.assertEqual(stub.joined, [2.0], "stop() 必须 join 取帧线程")
 
     def test_input_forces_a_frame_only_when_idle(self):
         b = self._backend()
