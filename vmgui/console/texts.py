@@ -51,6 +51,8 @@ TB_ZOOM_BTN = '缩放 '
 
 TB_ZOOM_FIT_BTN = '适合'
 
+TB_FULL_FRAME_LABEL = '显示整帧'
+
 TB_STATUS_LABEL = '正在收集状态…'
 
 TB_PAUSE_LABEL = '暂停画面'
@@ -203,6 +205,8 @@ TIP_STOP_TIP = '请客机正常关机；超时才结束 QEMU 进程'
 TIP_RESTART_TIP = '关机后按同一固件包再冷启动；不会删除状态盘'
 
 TIP_SHOT_TIP = '通过 QMP 保存当前画面为 PNG'
+
+TIP_FULL_FRAME_TIP = '显示整帧（含界面外的灰带）；再点回到只显示界面'
 
 TIP_DEVICE_TIP = '选择要管理的固件包；运行期间切换会先关机'
 
@@ -588,6 +592,14 @@ STATUS_DIAG_EMPTY_STATE = '诊断 暂无数据'
 STATUS_QMP_TAKEOVER_TIP = '点「接管」结束占用；点「只看不动」不动它'
 STATUS_DIAG_TOUCH_CLOSED_TIP = '界面已启动，但没有进程打开触摸节点'
 STATUS_APPS_OK_LOG = '应用 都在'
+STATUS_CROP_INVALID_SIZE_STATE = '裁剪声明无效（宽高必须大于 0），已按整帧显示'
+STATUS_CROP_INVALID_OUT_STATE = '裁剪声明无效（超出帧），已按整帧显示'
+STATUS_CROP_INVALID_TYPE_STATE = '裁剪声明无效（不是整数），已按整帧显示'
+
+
+def status_crop_tip(frame_w, frame_h, x, y):
+    """状态栏画面 tooltip：frame_w/frame_h 是整帧，x/y 是裁剪原点。"""
+    return f'整帧 {frame_w}×{frame_h}，自 ({x},{y}) 裁剪'
 
 
 def status_warnings_merged(n):

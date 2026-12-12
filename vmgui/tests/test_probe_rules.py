@@ -232,14 +232,15 @@ class TestCropRect(unittest.TestCase):
             got = (t.content_w, t.content_h, t.crop_x, t.crop_y)
             self.assertEqual(got, want, f"crop={crop} 帧={fw}x{fh}")
 
-    def test_origin_is_always_zero_even_if_declared_nonzero(self):
-        # 仓库里现成的触发器：tests/smoke_gui.py 用的就是 x:10, y:10
+    def test_origin_follows_declaration(self):
+        """G1：裁剪原点照抄声明（不再恒 0）。"""
         crop = {"enabled": True, "x": 10, "y": 10, "w": 800, "h": 254}
-        self.assertEqual(content_rect(crop, 1024, 260), (800, 254, 0, 0))
+        self.assertEqual(content_rect(crop, 1024, 280), (800, 254, 10, 10))
 
-    def test_clamped_to_frame(self):
+    def test_overflow_falls_back_to_whole_frame(self):
+        """G1 D4：x+w > 帧宽时本帧回整帧。"""
         self.assertEqual(content_rect({"enabled": True, "w": 1020, "h": 240}, 960, 480),
-                         (960, 240, 0, 0))
+                         (960, 480, 0, 0))
 
     def test_disabled_is_whole_frame(self):
         self.assertEqual(content_rect({"enabled": False, "w": 800, "h": 254}, 960, 480),

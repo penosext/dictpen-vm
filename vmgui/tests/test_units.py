@@ -1537,17 +1537,13 @@ class TestMapper(unittest.TestCase):
                 self.assertEqual(mapper.screen_to_guest(s[0], s[1], t), (gx, gy),
                                  f"rot={rot} guest=({gx},{gy})")
 
-    def test_crop_declaration_with_offset_shows_panel_corner(self):
-        """#35：裁剪原点**恒为 0**（面板永远取左上角），声明里的 x/y 不参与。
-
-        旧行为（原点照抄声明、按 `帧-原点` 钳制）已经随 `35-mapper-shadowed-copy.md`
-        里那份被遮蔽的副本一起删掉了。
-        """
+    def test_crop_declaration_with_offset_shows_declared_area(self):
+        """G1：裁剪原点照抄声明（p5 的界面带从 y=107 开始）。"""
         crop = {"enabled": True, "x": 10, "y": 5, "w": 100, "h": 60}
         t = mapper.build_transform(100, 60, 560, 170, mode="1:1", crop=crop)
         self.assertEqual((t.content_w, t.content_h), (100, 60))
-        self.assertEqual((t.crop_x, t.crop_y), (0, 0))
-        self.assertEqual(mapper.screen_to_guest(0, 0, t), (0, 0))
+        self.assertEqual((t.crop_x, t.crop_y), (10, 5))
+        self.assertEqual(mapper.screen_to_guest(0, 0, t), (10, 5))
         s = mapper.guest_to_screen(50, 30, t)
         self.assertEqual(mapper.screen_to_guest(s[0], s[1], t), (50, 30))
         # 裁剪区域外的点不在显示范围内

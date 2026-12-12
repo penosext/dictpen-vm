@@ -78,6 +78,48 @@ class PointerMode:
         return PointerMode.ABSOLUTE if caps.absolute_pointer else PointerMode.RELATIVE
 
 
+@dataclass(frozen=True)
+class CropRect:
+    """G1：裁剪矩形的结果。坐标是客机帧（未旋转）坐标。"""
+    x: int
+    y: int
+    w: int
+    h: int
+    valid: bool = True
+    reason: str = ""
+
+    @property
+    def rect(self) -> tuple[int, int, int, int]:
+        return self.w, self.h, self.x, self.y
+
+
+def crop_rect(crop, fw: int, fh: int) -> "CropRect":
+    """裁剪声明 -> 带有效性的矩形（G1 A1/D4）。
+
+    * 声明缺省/禁用：整帧，valid=True；
+    * x/y 钳到 ``[0, 帧宽/高-1]``；
+    * w/h ≤ 0、或 ``x+w > 帧宽``、``y+h > 帧高``：本帧回退整帧，
+      ``valid=False`` 并把原因写进 ``reason``（不得抛异常）。
+    """
+    fw, fh = max(1, int(fw)), max(1, int(fh))
+    if not crop or not crop.get("enabled"):
+        return CropRect(0, 0, fw, fh, True, "")
+    try:
+        x = int(crop.get("x") or 0)
+        y = int(crop.get("y") or 0)
+        w = int(crop.get("w") or 0)
+        h = int(crop.get("h") or 0)
+    except (TypeError, ValueError):
+        return CropRect(0, 0, fw, fh, False, "nonint")
+    if w <= 0 or h <= 0:
+        return CropRect(0, 0, fw, fh, False, "size")
+    x = max(0, min(x, fw - 1))
+    y = max(0, min(y, fh - 1))
+    if x + w > fw or y + h > fh:
+        return CropRect(0, 0, fw, fh, False, "out")
+    return CropRect(x, y, w, h, True, "")
+
+
 def content_rect(crop, fw: int, fh: int) -> tuple[int, int, int, int]:
     """裁剪声明 -> 内容矩形 ``(cw, ch, x0, y0)``。**唯一的实现**（决策 #35 / `33-…` §0.2）。
 
@@ -86,12 +128,8 @@ def content_rect(crop, fw: int, fh: int) -> tuple[int, int, int, int]:
     ``crop.x/y > 0`` 时分叉（一边 ``max(1,…)``、一边 ``cw<=0`` 回落整帧），
     而分叉的表现正是"点了没反应 / 右半屏失灵"。
 
-    原点约定：**恒为 0**。裁剪永远取左上角那块面板，所以负/越界一律钳回 0，
-    ``x/y`` 非 0 时按 0 处理（调用方若真需要偏移，得先在这里显式加语义）。
+    原点可以非 0（G1）：p5 的界面带在整帧里从 y=107 开始。有效性/回退规则
+    见 `crop_rect`；无效声明在这里统一返回整帧，调用方需要原因时直接调
+    `crop_rect`。
     """
-    fw, fh = max(1, int(fw)), max(1, int(fh))
-    if crop and crop.get("enabled"):
-        cw, ch = int(crop.get("w") or 0), int(crop.get("h") or 0)
-        if cw > 0 and ch > 0:
-            return max(1, min(cw, fw)), max(1, min(ch, fh)), 0, 0
-    return fw, fh, 0, 0
+    return crop_rect(crop, fw, fh).rect

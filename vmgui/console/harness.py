@@ -350,22 +350,46 @@ def ui_started_hint() -> bool:
 # --------------------------------------------------------------------------- #
 # 面板声明 -> 裁剪线（#27 / #35 / `33-crop-and-coordinates.md`）
 # --------------------------------------------------------------------------- #
-def crop_for(pw: int, ph: int, gw: int = 0, gh: int = 0) -> dict:
-    """把包声明的面板尺寸变成 `display.crop` 声明。**原点恒 0**（`33-…` §0.2）。
+def _pack_display(pack: Optional[str]) -> dict:
+    if not pack:
+        return {}
+    path = os.path.join(ROOT, "packs", str(pack), "pack.toml")
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f).get("display", {}) or {}
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
 
-    ``gw/gh = 0`` 表示还不知道帧（首帧之前）→ 先按面板声明写，首帧到了再复核一次：
-    这样先开出来的窗口尺寸与首帧到达后一致，不会在首帧那一刻跳一下（`32-…` §2）。
 
-    面板 ≥ 帧 → **不裁**（`33-…` §3.2）：声明过期或换包没重启时，提示行要写"按帧"，
-    而不是假装裁过。
+def ui_rect(pack: Optional[str]) -> Optional[dict]:
+    """包声明的界面区域（G1 D1）：``[display] ui_x/ui_y/ui_w/ui_h``。
+
+    缺省（任一不合法或宽度/高度 ≤ 0）= 不裁剪，返回 None。
     """
-    pw, ph, gw, gh = int(pw), int(ph), int(gw), int(gh)
+    disp = _pack_display(pack)
+    try:
+        x = int(disp.get("ui_x") or 0)
+        y = int(disp.get("ui_y") or 0)
+        w = int(disp.get("ui_w") or 0)
+        h = int(disp.get("ui_h") or 0)
+    except (TypeError, ValueError):
+        return None
+    if w <= 0 or h <= 0 or x < 0 or y < 0:
+        return None
+    return {"x": x, "y": y, "w": w, "h": h}
+
+
+def crop_for(pack: Optional[str]) -> dict:
+    """包声明 -> `display.crop`（G1 D1）。**缺省 = 不裁剪**。
+
+    声明是否与真实帧相符由 `backends.base.crop_rect` 判定；这里不预判，
+    这样声明写错时能进"整帧 + 原因"的回退分支（D4），而不是悄悄改成不裁。
+    """
     off = {"enabled": False, "x": 0, "y": 0, "w": 0, "h": 0}
-    if pw <= 0 or ph <= 0:
+    rect = ui_rect(pack)
+    if rect is None:
         return off
-    if gw and gh and pw >= gw and ph >= gh:
-        return off
-    return {"enabled": True, "x": 0, "y": 0, "w": pw, "h": ph}
+    return {"enabled": True, **rect}
 
 
 # --------------------------------------------------------------------------- #

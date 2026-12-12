@@ -46,6 +46,8 @@ ENV = {
     "waited_text": "已等 38 秒",
     "pct": 97,
     "n": 3,
+    "x": 0,
+    "y": 107,
     "core_count": 626,
     "app_count": 5,
 }

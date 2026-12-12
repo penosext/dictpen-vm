@@ -53,7 +53,6 @@ class TestDefaultHeight(WindowTestBase):
         self.app.processEvents()
         QTest.qWait(300)
         return win
-
     def _measure(self):
         rows = []
         failures = []
@@ -101,6 +100,32 @@ class TestDefaultHeight(WindowTestBase):
         self.assertEqual(len(rows), len(SCREENS))
         for _width, _avail, _ww, _hh, _cap, _frame_h, pages in rows:
             self.assertTrue(all(vmax >= 0 for _, vmax, _ in pages))
+
+
+P5_CROP = {"enabled": True, "x": 0, "y": 107, "w": 960, "h": 266}
+
+
+class TestP5CropDefaultHeight(TestDefaultHeight):
+    """G1 A7：p5 只显示 960×266 的界面带后，默认高度仍守 85% 与不出屏。"""
+
+    def _window_for(self, width, avail):
+        win = self.make_window(running=True, resize=False, show=False)
+        win.cfg.set("display.crop", P5_CROP)
+        win.screen = lambda: FakeScreen(width, avail)
+        win.show()
+        win.activateWindow()
+        QTest.qWait(120)
+        win._fit_window()
+        self.app.processEvents()
+        QTest.qWait(300)
+        return win
+
+    def test_default_height_with_crop(self):
+        rows, failures = self._measure()
+        detail = [f"{w}x{a}: {ww}x{hh} frame≈{fh} 纵向={[(n, v) for n, v, _ in pages if v > 0]}"
+                  for w, a, ww, hh, _cap, fh, pages in rows]
+        self.assertEqual(failures, [],
+                         "p5 裁剪后的默认高度失败：\n" + "\n".join(failures + detail))
 
 
 if __name__ == "__main__":

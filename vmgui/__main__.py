@@ -62,11 +62,8 @@ def _crop(spec: str) -> dict:
     if len(parts) != 4:
         raise argparse.ArgumentTypeError("--crop 需要 X,Y,W,H")
     x, y, w, h = (int(p) for p in parts)
-    if x or y:
-        # 决策 #35：裁剪原点恒 0（面板永远取左上角）。说出来，别静默忽略用户给的数。
-        print(f"vmgui: --crop 的 X={x} Y={y} 会被忽略（裁剪原点恒 0，取左上角）",
-              file=sys.stderr)
-    return {"enabled": True, "x": 0, "y": 0, "w": w, "h": h}
+    # G1：X/Y 真正生效（裁剪原点可以非 0）；显式 --crop 优先于包声明。
+    return {"enabled": True, "x": x, "y": y, "w": w, "h": h}
 
 
 def cli_overrides(args) -> dict:
@@ -98,26 +95,23 @@ def cli_overrides(args) -> dict:
         out.setdefault("input", {}).setdefault("grab", {})["enabled"] = False
     if getattr(args, "console", False):
         out.setdefault("display", {})["frame_poll_ms"] = 200      # 决策 #29：不动 DEFAULTS 的 30
-        _console_panel_crop(out, getattr(args, "pack", None))
     return out
 
 
-def _console_panel_crop(out: dict, pack: str | None) -> None:
-    """控制台把**包声明的面板尺寸**当裁剪线传进来（决策 #27）。
+def _console_pack_defaults(pack: str | None) -> dict:
+    """G1 D3：包声明的界面区域作为**低于用户配置**的一层默认值。
 
-    falcon 的 DRM mode 可能比面板宽，照帧开窗口会把面板上看不见的边画出来，而且手势会偏。
-    取不到面板就给 0，退回整帧。
+    不再塞进 `cli_overrides` —— 那是最高优先级，会盖掉用户配置里显式写的 crop。
     """
-    if out.get("display", {}).get("crop"):
-        return                                                # --crop 显式给了，用它
     try:
         from .console import harness
-        pw, ph = harness.panel(pack)
+        crop = harness.crop_for(pack)
     except Exception as e:                                    # 包信息拿不到不该挡住起窗口
-        vlog.get("main").warning("读不到面板尺寸（%s），改按整帧显示", e)
-        return
-    if pw and ph:
-        out.setdefault("display", {})["crop"] = harness.crop_for(pw, ph)
+        vlog.get("main").warning("读不到包声明的界面区域（%s），按整帧显示", e)
+        return {}
+    if not crop.get("enabled"):
+        return {}
+    return {"display": {"crop": crop}}
 
 
 
@@ -130,7 +124,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        cfg = Config.load(cli_overrides(args), args.profile, args.config)
+        pack_defaults = (_console_pack_defaults(getattr(args, "pack", None))
+                         if getattr(args, "console", False) else {})
+        cfg = Config.load(cli_overrides(args), args.profile, args.config,
+                          pack_defaults)
     except ConfigError as e:
         print(f"vmgui: {e}", file=sys.stderr)
         return 2

@@ -33,6 +33,12 @@ xres     = 960
 yres     = 480
 rotation = 0
 bpp      = 32
+# G1：界面区域（客机帧坐标，未旋转）。整帧 960×480，只有中间 266 行是界面，
+# 上下各 107 行是灰带。控制台默认只显示这块；缺省 = 不裁剪。
+ui_x     = 0
+ui_y     = 107
+ui_w     = 960
+ui_h     = 266
 
 [audio]
 # youdao_hal_audio_config 的 Almond_V0 节：mic=card0/sub1、speaker=card1、

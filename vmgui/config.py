@@ -247,7 +247,10 @@ class Config:
     def __init__(self) -> None:
         self.user_layer: dict[str, Any] = {}
         self.profile_layers: list[tuple[str, dict]] = []
+        self.pack_layer: dict[str, Any] = {}
         self.cli_layer: dict[str, Any] = {}
+        # G1 D5：「显示整帧」这类运行时覆盖，不落盘、优先级最高。
+        self.runtime_layer: dict[str, Any] = {}
         self.data: dict[str, Any] = copy.deepcopy(DEFAULTS)
         self.sources: dict[str, str] = {}
         self.user_path = user_config_path()
@@ -257,12 +260,16 @@ class Config:
     @classmethod
     def load(cls, cli_overrides: dict | None = None,
              profiles: list[str] | None = None,
-             user_path: str | None = None) -> "Config":
+             user_path: str | None = None,
+             pack_defaults: dict | None = None) -> "Config":
         cfg = cls()
         if user_path:
             cfg.user_path = user_path
         cfg.user_layer = cfg._read_user()
         cfg.profile_layers = cfg._read_profiles(profiles or [])
+        # G1 D3：包声明低于用户配置、高于内置默认；只用于 console 的裁剪等
+        # “包自己知道”的默认值。
+        cfg.pack_layer = pack_defaults or {}
         cfg.cli_layer = cli_overrides or {}
         cfg._rebuild()
         return cfg
@@ -305,14 +312,40 @@ class Config:
         for name, layer in self.profile_layers:
             self.data = deep_merge(self.data, layer)
             _record_sources(layer, f"profile:{name}", self.sources)
+        if getattr(self, "pack_layer", None):
+            self.data = deep_merge(self.data, self.pack_layer)
+            _record_sources(self.pack_layer, "pack", self.sources)
         if self.user_layer:
             self.data = deep_merge(self.data, self.user_layer)
             _record_sources(self.user_layer, "user", self.sources)
         if self.cli_layer:
             self.data = deep_merge(self.data, self.cli_layer)
             _record_sources(self.cli_layer, "cli", self.sources)
+        if getattr(self, "runtime_layer", None):
+            self.data = deep_merge(self.data, self.runtime_layer)
+            _record_sources(self.runtime_layer, "runtime", self.sources)
+        crop_warning = self._normalize_crop()
         self.warnings = [w for w in self.warnings if not w.startswith("校验")]
         self.warnings += self._validate()
+        if crop_warning:
+            self.warnings.append(crop_warning)
+
+    def _normalize_crop(self):
+        """G1 A4：非法裁剪声明告警并回退默认（不裁剪），不抛异常。"""
+        crop = self.get("display.crop")
+        if not isinstance(crop, dict) or not crop.get("enabled"):
+            return ""
+        try:
+            x, y = int(crop.get("x", 0)), int(crop.get("y", 0))
+            w, h = int(crop.get("w", 0)), int(crop.get("h", 0))
+        except (TypeError, ValueError):
+            x = y = w = h = None
+        bad = (x is None or x < 0 or y < 0 or w <= 0 or h <= 0)
+        if not bad:
+            return ""
+        self.data["display"]["crop"] = copy.deepcopy(
+            DEFAULTS["display"]["crop"])
+        return "校验 display.crop: 声明非法（x/y 需 ≥0，w/h 需 >0）；已回退为不裁剪"
 
     # ---- 读取 ---------------------------------------------------------- #
     def get(self, dotted: str, default: Any = None) -> Any:
@@ -328,6 +361,29 @@ class Config:
     def set(self, dotted: str, value: Any) -> None:
         set_path(self.user_layer, dotted, value)
         self._rebuild()
+
+    def set_pack_default(self, dotted: str, value: Any) -> None:
+        """G1 D3：写“包声明”层（低于用户配置、不落盘）。
+
+        控制台首帧复核裁剪时用它 —— 不能写进 `user_layer`，否则下次换包时
+        旧的自动值会被当成“用户显式设置”挡住。
+        """
+        if not hasattr(self, "pack_layer"):
+            self.pack_layer = {}
+        set_path(self.pack_layer, dotted, copy.deepcopy(value))
+        self._rebuild()
+
+    def set_runtime(self, dotted: str, value: Any) -> None:
+        """G1 D5：运行时覆盖层（最高优先级、不落盘），给“显示整帧”用。"""
+        if not hasattr(self, "runtime_layer"):
+            self.runtime_layer = {}
+        set_path(self.runtime_layer, dotted, copy.deepcopy(value))
+        self._rebuild()
+
+    def clear_runtime(self) -> None:
+        if getattr(self, "runtime_layer", None):
+            self.runtime_layer = {}
+            self._rebuild()
 
     def reset(self, dotted: str | None = None) -> None:
         """恢复默认：给 dotted 只清该键，否则清空整个用户层。"""

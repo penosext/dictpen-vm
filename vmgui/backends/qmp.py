@@ -23,8 +23,7 @@ from typing import Any, Optional
 
 from ..core import events as ev
 from ..core import logging as vlog
-from .base import (BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, Capabilities, Frame,
-                   content_rect)
+from .base import (BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, Capabilities, Frame)
 
 log = vlog.get("backend.qmp")
 
@@ -453,24 +452,15 @@ class QmpBackend:
         if events:
             self._conn.execute("input-send-event", {"events": events})
 
-    def _abs_rect(self, w: int, h: int) -> tuple[int, int, int, int]:
-        """绝对轴该用的内容矩形 ``(cw, ch, x0, y0)`` —— 与视图层**同一个函数**。
-
-        面板声明是**裁剪线**（决策 #27）：falcon 的 DRM mode 可能比面板宽，照帧算会把
-        面板上看不见的边也画出来 —— 而且手势会偏：画面裁了、坐标映射没裁。
-        共用 `base.content_rect` 而不是各写一遍，是因为两处公式一旦不同（一边
-        `max(1,…)`、一边 `cw<=0` 回落整帧），表现就是"点了没反应 / 右半屏失灵"（决策 #35）。
-        """
-        return content_rect(self.cfg.get("display.crop"), w, h)
-
     def _pointer_events(self, x: int, y: int, buttons: int, absolute: bool,
                         size: Optional[tuple[int, int]]) -> list[dict]:
         out: list[dict] = []
         if absolute:
+            # G1：QEMU 的绝对轴按**整帧**归一化；裁剪只影响显示的哪一块，
+            # 不改变客机扫描线的坐标空间（p5：y=107+163 -> 270/480）。
             w, h = size or (1, 1)
-            cw, ch, cx, cy = self._abs_rect(w, h)
-            ax = int(round((x - cx) * ABS_MAX / cw))
-            ay = int(round((y - cy) * ABS_MAX / ch))
+            ax = int(round(x * ABS_MAX / max(1, w)))
+            ay = int(round(y * ABS_MAX / max(1, h)))
             out.append({"type": "abs", "data": {"axis": "x", "value": ax}})
             out.append({"type": "abs", "data": {"axis": "y", "value": ay}})
         else:

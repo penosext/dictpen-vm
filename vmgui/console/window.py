@@ -17,11 +17,11 @@ import posixpath
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QDesktopServices, QImage, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget,
                                QSlider,
@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFile
                                QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
                                QWidgetAction, QFrame, QScrollArea, QGridLayout)
 
-from ..backends.base import BUTTON_LEFT, BUTTON_RIGHT
+from ..backends.base import BUTTON_LEFT, BUTTON_RIGHT, crop_rect
 from ..core import events as ev
 from ..core import logging as vlog
 from ..core import probe as P
@@ -510,6 +510,12 @@ class StatusInput:
     ui_starting: bool
     waited_text: str
     rate_text: str
+    # G1 D6：可见区域之外还要知道整帧与裁剪声明（tooltip 用）。
+    full_w: int = 0
+    full_h: int = 0
+    crop: dict = field(default_factory=dict)
+    crop_valid: bool = True
+    crop_reason: str = ""
 
 
 def _diag_entries(inp: StatusInput):
@@ -560,6 +566,19 @@ def _diag_entries(inp: StatusInput):
     return entries
 
 
+def _crop_tooltip(inp: StatusInput) -> str:
+    """G1 D6：可见尺寸之外的补充 —— 整帧多大、自哪裁；无效时说原因。"""
+    if not inp.crop.get("enabled") or not inp.full_w or not inp.full_h:
+        return ""
+    if inp.crop_valid:
+        return T.status_crop_tip(inp.full_w, inp.full_h,
+                                 int(inp.crop.get("x") or 0),
+                                 int(inp.crop.get("y") or 0))
+    return {"size": T.STATUS_CROP_INVALID_SIZE_STATE,
+            "out": T.STATUS_CROP_INVALID_OUT_STATE}.get(
+                inp.crop_reason, T.STATUS_CROP_INVALID_TYPE_STATE)
+
+
 def status_items(inp: StatusInput) -> list:
     """U4b 1.1：状态栏的纯函数模型（左右两段 + 诊断徽标折叠规则）。"""
     items = []
@@ -591,7 +610,7 @@ def status_items(inp: StatusInput) -> list:
         stale = "" if inp.vm_running else T.STATUS_STALE_LABEL
         items.append(Item("right", "frame_size",
                           T.status_frame_size_line(inp.frame_w, inp.frame_h, stale),
-                          "ok", "", 30))
+                          "ok", _crop_tooltip(inp), 30))
     elif inp.panel_w and inp.panel_h:
         items.append(Item("right", "frame_size",
                           T.status_panel_line(inp.panel_w, inp.panel_h),
@@ -694,6 +713,8 @@ class ConsoleWindow(QMainWindow):
         self._touch_active = False    # 这一按是从画面内开始的（后续滑到画面外也要把抬起发出去）
         self._back_swipe_active = False   # 右键返回手势正在发（期间的鼠标事件一律不转发）
         self._self_size = (0, 0)      # 我们最后一次"打算"的尺寸
+        self._full_frame = False      # G1 D5：缩放菜单里的「显示整帧」
+        self._shot_rect = None        # G1 D5：本次存图要裁的帧坐标矩形
         self._expect_resize = False   # 刚请求过 resize：下一个事件是我们的，不是用户的
         self._user_sized = False      # 用户拖过窗口，之后只改画布不改窗口
         # U4a.1 B3：用户改过高度之后，换包/缩放/帧/侧栏都不许再改高度（宽度仍可跟包走）。
@@ -1117,6 +1138,8 @@ class ConsoleWindow(QMainWindow):
                 sub = self.overflow_menu.addMenu(T.TB_ZOOM_BTN.strip())
                 for action in self.zoom_actions.values():
                     sub.addAction(action)
+                sub.addSeparator()
+                sub.addAction(self.act_full_frame)
             else:
                 self.overflow_menu.addAction(self._tb_actions[name])
         self._tb_actions["btn_overflow"].setVisible(bool(sig))
@@ -1175,6 +1198,12 @@ class ConsoleWindow(QMainWindow):
             a.triggered.connect(lambda _=False, zz=z: self._set_zoom(zz))
             menu.addAction(a)
             self.zoom_actions[label] = a
+        # G1 D5：「显示整帧」不持久化，只影响本次显示的裁剪。
+        menu.addSeparator()
+        self.act_full_frame = QAction(T.TB_FULL_FRAME_LABEL, self, checkable=True)
+        self.act_full_frame.setToolTip(T.TIP_FULL_FRAME_TIP)
+        self.act_full_frame.toggled.connect(self._toggle_full_frame)
+        menu.addAction(self.act_full_frame)
         self.btn_zoom.setMenu(menu)
         self._refresh_zoom_button()
 
@@ -1401,6 +1430,9 @@ class ConsoleWindow(QMainWindow):
                           int(time.time() - self._started_at), False))
         else:
             waited = ""
+        gw, gh = self.canvas.guest_size
+        crop = self.cfg.get("display.crop") or {}
+        crect = crop_rect(crop, gw or 1, gh or 1)
         return StatusInput(
             pack=self.pack or "",
             runtime=(entry or {}).get("runtime") or "",
@@ -1415,7 +1447,9 @@ class ConsoleWindow(QMainWindow):
             probe_ok=ok, probe_values=vals,
             ui_starting=dec.has(R.FLAG_UI_STARTING),
             waited_text=waited,
-            rate_text=self.lbl_rate.text())
+            rate_text=self.lbl_rate.text(),
+            full_w=gw, full_h=gh,
+            crop=crop, crop_valid=crect.valid, crop_reason=crect.reason)
 
     def _clear_badges(self) -> None:
         for badge in self._status_badges:
@@ -3168,7 +3202,36 @@ class ConsoleWindow(QMainWindow):
         self._log_append((out.rstrip() or T.CMD_NO_OUTPUT_LOG) + f"\n[rc={rc}]")
         self._kick_probe()                    # 命令会改机器状态 → 立刻重采一轮
 
+    def _visible_crop(self):
+        """G1 D5：当前可见区域的帧坐标 ``(w, h, x, y)``；整帧/无效时 None。"""
+        if self._full_frame:
+            return None
+        gw, gh = self.canvas.guest_size
+        if not gw or not gh:
+            return None
+        result = crop_rect(self.cfg.get("display.crop") or {}, gw, gh)
+        if not result.valid or result.rect == (gw, gh, 0, 0):
+            return None
+        return result.rect
+
+    def _toggle_full_frame(self, on: bool) -> None:
+        """G1 D5：显示整帧（含灰带）；再点回到裁剪。不持久化。"""
+        self._full_frame = bool(on)
+        if self._full_frame:
+            self.cfg.set_runtime("display.crop",
+                                 {"enabled": False, "x": 0, "y": 0, "w": 0, "h": 0})
+        else:
+            self.cfg.clear_runtime()
+            self._apply_crop_from_frame()
+        self.canvas.set_config(self.cfg)
+        self.canvas.updateGeometry()
+        self._fit_window()
+        if self._decision is not None:
+            self._render_status(self._decision)
+
     def _shot_clicked(self) -> None:
+        # G1 D5：所见即所存 —— 先记下当前可见矩形，文件落盘后再裁。
+        self._shot_rect = self._visible_crop()
         dest = os.path.join(harness.VM, "screen.png")
         if self.session.screenshot(dest, "png"):
             self._note(T.status_shot_requested(os.path.relpath(dest, harness.ROOT)))
@@ -3326,31 +3389,38 @@ class ConsoleWindow(QMainWindow):
             self._render_status(self._decision)
 
     def _apply_crop_from_frame(self) -> None:
-        """首帧一到就复核裁剪线（`33-crop-and-coordinates.md` §3）。
+        """G1 A2：首帧一到就按包声明复核裁剪线。
 
-        写入者只有控制台一个，规则只有 `harness.crop_for` 一个（决策 #35）——
-        面板 ≥ 帧时**不裁**（声明过期或换包没重启），提示行要写"按帧"而不是假装裁过。
+        优先级（D3）：命令行/用户显式 crop > 包声明 > 不裁剪。自动复核只写
+        `pack_layer`，不写用户层；帧尺寸变化后 (`enabled,x,y,w,h`) 全部字段
+        重新比较。声明与帧不符时保留声明，由 `content_rect` 本帧回退整帧。
         """
         gw, gh = self.canvas.guest_size
         if not gw or not gh:
             return
-        pw, ph = harness.panel(self.pack)
         cur = self.cfg.get("display.crop") or {}
+        off = {"enabled": False, "x": 0, "y": 0, "w": 0, "h": 0}
         # 画面不一定属于"现在选中的那台"：换目标之后旧帧还在，或者正在关机。
-        # 拿选中的面板（比如 a7p 的 1020×266）去裁另一台（p5 的 960×480），
-        # 就会把整幅图截掉下半截 —— 2026-10-25 实测到的"切到 p5 画面被裁"。
         running = harness.current_pack()
         if running and self.pack and running != self.pack:
             if cur.get("enabled"):
-                self.cfg.set("display.crop", {"enabled": False, "x": 0, "y": 0, "w": 0, "h": 0})
+                self.cfg.set_pack_default("display.crop", off)
                 self.canvas.set_config(self.cfg)
                 self.canvas.updateGeometry()
             return
-        new = harness.crop_for(pw, ph, gw, gh)
-        if (cur.get("enabled"), cur.get("w"), cur.get("h")) == \
-                (new["enabled"], new["w"], new["h"]):
+        # 用户配置 / --crop 显式给了就不要再改；运行时覆盖（显示整帧）同理。
+        if self.cfg.source_of("display.crop.enabled") in ("user", "cli", "runtime"):
             return
-        self.cfg.set("display.crop", new)
+        new = harness.crop_for(self.pack)
+
+        def signature(crop):
+            return (bool(crop.get("enabled")), int(crop.get("x") or 0),
+                    int(crop.get("y") or 0), int(crop.get("w") or 0),
+                    int(crop.get("h") or 0))
+
+        if signature(cur) == signature(new):
+            return
+        self.cfg.set_pack_default("display.crop", new)
         self.canvas.set_config(self.cfg)
         self.canvas.updateGeometry()
 
@@ -3363,6 +3433,9 @@ class ConsoleWindow(QMainWindow):
         self._pointer_mode = "absolute"
 
     def _on_shot(self, dest: str, ok: bool, err: str) -> None:
+        if ok:
+            _crop_image_file(dest, self._shot_rect)
+        self._shot_rect = None
         self._note(T.status_shot_result(T.STATUS_SHOT_SAVED_STATE if ok else T.STATUS_SHOT_FAILED_STATE, dest) + (f"  ({err})" if err else ""))
 
     def _canvas_avail(self) -> tuple[int, int]:
@@ -3705,3 +3778,14 @@ class _EmptyPane(QWidget):
             b.clicked.connect(lambda _=False, s=slot: s())
             self.row_lay.addWidget(b)
         self.row_lay.addStretch(1)
+
+
+def _crop_image_file(dest: str, rect) -> None:
+    """G1 D5：把 QMP 存下的整帧 PNG 裁成可见区域（原地覆盖）。"""
+    if not rect:
+        return
+    w, h, x, y = rect
+    image = QImage(dest)
+    if image.isNull() or x + w > image.width() or y + h > image.height():
+        return
+    image.copy(x, y, w, h).save(dest)
