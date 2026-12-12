@@ -652,11 +652,14 @@ class StatusBadge(QWidget):
 
 class ConsoleWindow(QMainWindow):
     def __init__(self, cfg, session, pack: Optional[str] = None,
-                 *, autostart: bool = True) -> None:
+                 *, autostart: bool = True, width_source=None) -> None:
         super().__init__()
         self.setMinimumWidth(WINDOW_MIN_WIDTH)
         # U4b 0.1：再矮就成一条缝了；420 仍够滚动区里的内容用。
         self.setMinimumHeight(WINDOW_MIN_HEIGHT)
+        # U4d A1：宽度来源的注入点。生产为 None（走 QFontMetrics）；
+        # 测试传 FixedWidths —— 宽度表不依赖机器上的字体度量。
+        self._width_source = width_source
         self.cfg = cfg
         self.session = session
         self.pack = pack or harness.current_pack()
@@ -1033,6 +1036,9 @@ class ConsoleWindow(QMainWindow):
         for name in self._tb_order:
             action = self._tb_actions.get(name)
             widget = tb.widgetForAction(action) if action is not None else None
+            if self._width_source is not None:
+                out[name] = max(0, int(self._width_source.toolbar_item(name, widget)))
+                continue
             if widget is not None:
                 widget.ensurePolished()
             out[name] = max(0, widget.sizeHint().width()) if widget is not None else 0
@@ -1328,6 +1334,7 @@ class ConsoleWindow(QMainWindow):
         bar.setFixedHeight(STATUS_BAR_PX)
         bar.setSizeGripEnabled(False)
         self.lbl_status = QLabel(T.TB_STATUS_LABEL)
+        self.lbl_status.setObjectName("statusLeft")
         bar.addWidget(self.lbl_status, 1)
 
         self.status_right = QWidget()
@@ -1507,6 +1514,24 @@ class ConsoleWindow(QMainWindow):
         groups.append((40, [self.lbl_rate]))
         return groups
 
+    def _status_width(self, widget) -> int:
+        """U4d A1：状态栏单项宽度（生产走 QFontMetrics，测试可注入固定值）。"""
+        if self._width_source is not None:
+            return max(0, int(self._width_source.status_item(widget)))
+        return max(0, widget.sizeHint().width())
+
+    def _status_row_width(self) -> int:
+        """状态栏右侧一行的总宽；固定宽度模式下按逐项求和，不走 sizeHint。"""
+        if self._width_source is None:
+            return self.status_right.sizeHint().width()
+        widgets = [w for w in (self.lbl_rate, self.lbl_frame_size,
+                               self.frame_badge, self.lbl_zoom,
+                               self.warn_box, self.badges_box)
+                   if w.isVisible()]
+        spacing = self.status_right.layout().spacing()
+        return (sum(self._status_width(w) for w in widgets)
+                + spacing * max(0, len(widgets) - 1))
+
     def _update_status_collapse(self) -> None:
         """U4c D1：窄窗按优先级收起：诊断（ok/unknown）→ 倍率 → 画面尺寸。
 
@@ -1538,9 +1563,9 @@ class ConsoleWindow(QMainWindow):
                         hidden.append(text)
                 else:
                     visible.append(widget)
-        avail = width - self.lbl_status.sizeHint().width() - 24
+        avail = width - self._status_width(self.lbl_status) - 24
         for _pri, widgets in groups:
-            total = sum(w.sizeHint().width() for w in visible)
+            total = sum(self._status_width(w) for w in visible)
             if total <= avail:
                 break
             for widget in widgets:
@@ -1563,7 +1588,7 @@ class ConsoleWindow(QMainWindow):
         for badge in self._warn_badges:
             badge.setVisible(True)
         self.warn_box.layout().activate()
-        if self.status_right.sizeHint().width() <= avail:
+        if self._status_row_width() <= avail:
             return
         for badge in self._warn_badges:
             badge.setVisible(False)

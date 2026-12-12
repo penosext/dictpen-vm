@@ -22,7 +22,9 @@ from PySide6.QtWidgets import QToolButton  # noqa: E402
 from vmgui.console import texts as T  # noqa: E402
 from vmgui.console import window as W  # noqa: E402
 from vmgui.core import rules as R  # noqa: E402
-from vmgui.tests.window_base import WindowTestBase  # noqa: E402
+from vmgui.tests.window_base import (REAL_TOOLBAR_WIDTHS,  # noqa: E402
+                                     WIDE_TOOLBAR_WIDTHS, FixedWidths,
+                                     WindowTestBase)
 
 # 工具条里的“可命名项”按视觉顺序排列（分隔线与右侧读数不在表里）。
 ITEM_NAMES = ("btn_pack", "btn_start", "act_fast", "act_fast_save",
@@ -55,15 +57,16 @@ GROUPS = (
     ("act_fast", "act_fast_save", "act_restart"),
 )
 
-# 宽度表：{窗口宽: 被收起的项集合}。数值在实现后按实测钉住（离屏字体固定）。
-CASES_DPR1 = {
-    900: {"act_escape", "home", "vol_down", "vol_up", "btn_zoom",
-          "act_shot", "chk_pause"},
-    1024: {"act_escape", "home", "vol_down", "vol_up"},
+# 宽度表：{窗口宽: 被收起的项集合}。U4d A2 起用固定宽度表（注入），
+# 不再随跑测试的机器的字体度量变化。REAL = Windows YaHei UI 13px DPR1.5 实测；
+# WIDE = 每项 ×1.3，只改宽度、不变式不变。
+CASES_REAL = {
+    900: {"act_escape", "home", "vol_down", "vol_up"},
+    1024: set(),
     1280: set(),
     1920: set(),
 }
-CASES_DPR15 = {
+CASES_WIDE = {
     900: {"act_escape", "home", "vol_down", "vol_up", "btn_zoom",
           "act_shot", "chk_pause"},
     1024: {"act_escape", "home", "vol_down", "vol_up"},
@@ -75,7 +78,8 @@ CASES_DPR15 = {
 class Base(WindowTestBase):
     def _window(self, width=1280, height=820):
         return self.make_window(width=width, height=height,
-                                apply_decision=False)
+                                apply_decision=False,
+                                width_source=FixedWidths())
 
     def _visible(self, win):
         actions = set(win.toolbar.actions())
@@ -225,28 +229,29 @@ def _has_item_between(win, x1, x2):
 
 class TestOverflow(Base):
     def test_width_table(self):
-        win = self._window()
-        dpr = round(win.devicePixelRatioF(), 2)
-        table = {1.0: CASES_DPR1, 1.5: CASES_DPR15}.get(dpr)
-        if table is None:
-            self.skipTest(f"DPR {dpr} 不在宽度表里（只钉 1.0 / 1.5）")
-        for width, want in table.items():
-            with self.subTest(width=width):
-                win.resize(width, 820)
-                QTest.qWait(120)
-                win._update_overflow()
-                self.assertEqual(self._collapsed(win), want,
-                                 f"宽度 {width} 下收起集合不符")
-                self.assertEqual(win.btn_overflow.isVisible(), bool(want))
-                if want:
-                    self.assertEqual(
-                        set(self._menu_texts(win)),
-                        {TEXTS[n] if n != "btn_zoom" else TEXTS[n] for n in want},
-                        f"宽度 {width} 下 ⋯ 菜单内容不符")
-                ext = win.toolbar.findChild(QToolButton, "qt_toolbar_ext_button")
-                if ext is not None:
-                    self.assertFalse(ext.isVisible(),
-                                     "Qt 自带扩展按钮在任何宽度都必须不可见")
+        for label, widths, table in (("real", REAL_TOOLBAR_WIDTHS, CASES_REAL),
+                                     ("wide", WIDE_TOOLBAR_WIDTHS, CASES_WIDE)):
+            win = self.make_window(width=1280, height=820,
+                                   width_source=FixedWidths(widths))
+            for width, want in table.items():
+                with self.subTest(width=width, table=label):
+                    win.resize(width, 820)
+                    QTest.qWait(120)
+                    win._update_overflow()
+                    self.assertEqual(self._collapsed(win), want,
+                                     f"{label} 宽度 {width} 下收起集合不符")
+                    self.assertEqual(win.btn_overflow.isVisible(), bool(want))
+                    if want:
+                        self.assertEqual(
+                            set(self._menu_texts(win)),
+                            {TEXTS[n] if n != "btn_zoom" else TEXTS[n] for n in want},
+                            f"{label} 宽度 {width} 下 ⋯ 菜单内容不符")
+                    ext = win.toolbar.findChild(QToolButton,
+                                                "qt_toolbar_ext_button")
+                    if ext is not None:
+                        self.assertFalse(ext.isVisible(),
+                                         "Qt 自带扩展按钮在任何宽度都必须不可见")
+            win.close()
 
     def test_always_visible_never_collapses(self):
         win = self._window(900)
@@ -301,7 +306,8 @@ class TestSeparatorInvariants(Base):
 
     def test_width_table(self):
         for running in (True, False):
-            win = self.make_window(running=running, width=1280, height=820)
+            win = self.make_window(running=running, width=1280, height=820,
+                                   width_source=FixedWidths())
             for width in (900, 1024, 1280, 1920):
                 with self.subTest(width=width, running=running):
                     win.resize(width, 820)
@@ -328,6 +334,43 @@ class TestSeparatorInvariants(Base):
                             _has_item_between(win, first, second),
                             f"分隔线 {first} 与 {second} 之间只有空白，算相邻双线")
             win.close()
+
+
+class TestRealFontSmoke(Base):
+    """U4d A3：真实字体下的冒烟 —— 只验不变式，不断言阈值。
+
+    离屏字体库没有中文字形时跳过并写明原因（换机器/CI 不误报）。
+    """
+
+    def test_invariants_with_real_metrics(self):
+        from PySide6.QtGui import QFontMetrics
+
+        if not QFontMetrics(self.app.font()).inFontUcs4(ord("中")):
+            self.skipTest("离屏字体库没有中文字形（方块字），跳过真实字体冒烟")
+        win = self.make_window(width=1280, height=820)   # 不注入：走生产度量
+        candidates = [set()]
+        acc = set()
+        for group in W.OVERFLOW_GROUPS:
+            acc |= set(group)
+            candidates.append(set(acc))
+        for width in (900, 1024, 1280, 1920):
+            with self.subTest(width=width):
+                win.resize(width, 820)
+                QTest.qWait(120)
+                win._update_overflow()
+                self.app.processEvents()
+                QTest.qWait(30)
+                collapsed = win._overflow_collapsed
+                self.assertIn(collapsed, candidates,
+                              "收起集合必须是某个整组前缀")
+                self.assertEqual(win.btn_overflow.isVisible(), bool(collapsed))
+                visible = _visible_separators(win)
+                self.assertEqual(visible, _expected_separators(collapsed))
+                self.assertNotIn(4, visible)
+                self.assertNotIn(5, visible)
+                for name in ALWAYS:
+                    self.assertIn(name, self._visible(win))
+        win.close()
 
 
 class TestRandomWalk(Base):

@@ -13,7 +13,9 @@ from vmgui.console import texts as T  # noqa: E402
 from vmgui.console import window as W  # noqa: E402
 from vmgui.core import probe as P  # noqa: E402
 from vmgui.core import rules as R  # noqa: E402
-from vmgui.tests.window_base import WindowTestBase  # noqa: E402
+from vmgui.tests.window_base import (REAL_STATUS_WIDTHS,  # noqa: E402
+                                     WIDE_STATUS_WIDTHS, FixedWidths,
+                                     WindowTestBase)
 
 
 def _input(**kw) -> W.StatusInput:
@@ -102,7 +104,8 @@ class TestItems(WindowTestBase):
 
 class TestRender(WindowTestBase):
     def _win(self, values=None, view=R.VIEW_NONE):
-        win = self.make_window(running=True, width=1280, height=980)
+        win = self.make_window(running=True, width=1280, height=980,
+                               width_source=FixedWidths())
         if values is None:
             values = {"holder": "1:x", "state": "20%", "core": "5",
                       "uptime": "100", "apps": "22", "apps_bad": "0"}
@@ -183,8 +186,9 @@ class TestWarnBadgesAlwaysVisible(WindowTestBase):
              "ok": T.STATUS_DIAG_BADGE_LABEL,
              "unknown": T.STATUS_DIAG_EMPTY_STATE}
 
-    def _window(self, items):
-        win = self.make_window(running=True, width=1280, height=900)
+    def _window(self, items, width_source=None):
+        win = self.make_window(running=True, width=1280, height=900,
+                               width_source=width_source or FixedWidths())
         patcher = mock.patch.object(W, "status_items", return_value=items)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -230,10 +234,8 @@ class TestWarnBadgesAlwaysVisible(WindowTestBase):
                                 f"第 {i} 项很长很长的警告文字内容",
                                 "warn", f"明细 {i}", 10))
         win = self._window(items)
-        win.resize(900, 900)
-        self.app.processEvents()
-        QTest.qWait(60)
-        win._update_status_collapse()
+        # 窗口最小宽会被徽标撑大，直接给 _fit_warn_badges 一个确定的可用宽度。
+        win._fit_warn_badges(100)
         self.assertTrue(win.merged_warn.isVisible())
         self.assertEqual(win.merged_warn.text.text(),
                          T.status_warnings_merged(8))
@@ -242,12 +244,33 @@ class TestWarnBadgesAlwaysVisible(WindowTestBase):
             self.assertFalse(badge.isVisible())
 
         # 变宽后必须解开合并（否则就永远只显示一枚）。
-        win.resize(1920, 900)
-        self.app.processEvents()
-        QTest.qWait(60)
-        win._update_status_collapse()
+        win._fit_warn_badges(10 ** 6)
         self.assertFalse(win.merged_warn.isVisible())
         self.assertTrue(all(b.isVisible() for b in win._warn_badges))
+
+class TestRealFontSmoke(WindowTestBase):
+    """U4d A3：状态栏真实字体冒烟 —— 只验不变式，不断言阈值。"""
+
+    def test_warn_badges_stay_visible_with_real_metrics(self):
+        from PySide6.QtGui import QFontMetrics
+
+        if not QFontMetrics(self.app.font()).inFontUcs4(ord("中")):
+            self.skipTest("离屏字体库没有中文字形（方块字），跳过真实字体冒烟")
+        win = self.make_window(running=True, width=1280, height=900)
+        items = [W.Item("right", "zoom", "0.9×", "none", "", 20),
+                 W.Item("right", "rate", "画面间隔 220 ms", "none", "", 40),
+                 W.Item("right", "badge", "状态盘 97%", "warn", "快满", 10)]
+        with mock.patch.object(W, "status_items", return_value=items):
+            for width in (900, 1024, 1280):
+                with self.subTest(width=width):
+                    win.resize(width, 900)
+                    self.app.processEvents()
+                    QTest.qWait(60)
+                    win._render_status(R.Decision(R.VIEW_NONE))
+                    self.assertTrue(win._status_badges[0].isVisible(),
+                                    "warn 徽标在任何宽度都必须可见")
+        win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

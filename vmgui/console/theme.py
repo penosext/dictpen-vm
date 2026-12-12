@@ -15,6 +15,8 @@ Qt 的 QSS **没有** flex/grid、`:has()`、`transition`、`box-shadow` —— 
 """
 from __future__ import annotations
 
+from PySide6.QtGui import QColor, QPalette
+
 # U3 D1：间距只走 4 px 栅格，字号只走 12/13/15，控件最小高度 28。
 SPACING = (4, 8, 12, 16, 24)
 FONT_SIZES = (12, 13, 15)
@@ -302,6 +304,51 @@ def stylesheet() -> str:
     return out
 
 
+def palette() -> QPalette:
+    """U4d B1：完整调色板。浅色系统主题下也按令牌兜底。
+
+    QSS 只覆盖写了背景的控件；QScrollArea 之类会 `autoFillBackground` 的
+    容器、以及以后新增的控件，最终都会落到这里取 Window / Base。
+    """
+    pal = QPalette()
+    pairs = (
+        (QPalette.Window, "bg"),
+        (QPalette.WindowText, "text"),
+        (QPalette.Base, "bg_sunken"),
+        (QPalette.AlternateBase, "bg_panel"),
+        (QPalette.Text, "text"),
+        (QPalette.Button, "bg_raised"),
+        (QPalette.ButtonText, "text"),
+        (QPalette.BrightText, "text"),
+        (QPalette.Highlight, "accent"),
+        (QPalette.HighlightedText, "primary_text"),
+        (QPalette.ToolTipBase, "bg_tooltip"),
+        (QPalette.ToolTipText, "text"),
+        (QPalette.PlaceholderText, "text_faint"),
+        (QPalette.Link, "accent"),
+    )
+    for role, token in pairs:
+        pal.setColor(role, QColor(TOKENS[token]))
+    disabled = (
+        (QPalette.Window, "bg"),
+        (QPalette.WindowText, "text_disabled"),
+        (QPalette.Base, "bg_sunken"),
+        (QPalette.Text, "text_disabled"),
+        (QPalette.Button, "bg_raised"),
+        (QPalette.ButtonText, "text_disabled"),
+        (QPalette.Highlight, "bg_raised"),
+        (QPalette.HighlightedText, "text_disabled"),
+        (QPalette.ToolTipText, "text_disabled"),
+        (QPalette.PlaceholderText, "text_disabled"),
+    )
+    for role, token in disabled:
+        pal.setColor(QPalette.Disabled, role, QColor(TOKENS[token]))
+    return pal
+
+
 def apply(app) -> None:
     """把皮肤套到 `QApplication` 上（控制台模式下整进程只有这一个窗口）。"""
+    # U4d B1：Fusion + 令牌调色板 + QSS。前两者兜住“没写 QSS 的控件”。
+    app.setStyle("Fusion")
+    app.setPalette(palette())
     app.setStyleSheet(stylesheet())
