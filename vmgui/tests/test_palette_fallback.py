@@ -186,6 +186,7 @@ class TestPaletteFallback(WindowTestBase):
         probe = QWidget()
         probe.setAutoFillBackground(True)
         probe.resize(80, 60)
+        self.guard.allow(probe)          # U4e A3：这条用例就是要看一个裸顶层 QWidget
         probe.show()
         QTest.qWait(60)
         image = probe.grab().toImage()

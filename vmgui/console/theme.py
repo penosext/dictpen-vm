@@ -117,7 +117,11 @@ QCheckBox::indicator { width: @sp_12; height: @sp_12; background: @bg_sunken;
 QCheckBox::indicator:checked { background: @text_muted; border-color: @text_muted; }
 QCheckBox::indicator:disabled { background: transparent; border-color: @hairline_off; }
 QTabWidget::pane { border: 0; border-top: 1px solid @hairline; background: @bg_panel; }
-QTabBar::tab { background: transparent; color: @text_muted; padding: @sp_8 @sp_12;
+/* U4e C：标签页不再用 QTabWidget（换成 ScrollableTabs），页区自己画那条 hairline */
+QWidget#tabStack { background: @bg_panel; border-top: 1px solid @hairline; }
+/* U4e C1：横向内边距 12 → 8（仍在 4 px 栅格上）。七个标签 376 → 320 逻辑像素，
+   默认侧栏 347 宽下放得下 —— 默认不出现滚动；窄侧栏仍有滚动能力（见 tabs.py）。 */
+QTabBar::tab { background: transparent; color: @text_muted; padding: @sp_8 @sp_8;
                border: 0; border-bottom: 2px solid transparent; min-height: @control_min; }
 QTabBar::tab:hover { color: @text; }
 QTabBar::tab:selected { color: @text; border-bottom-color: @accent; }
@@ -137,6 +141,8 @@ QLineEdit:disabled { color: @text_disabled; border-color: @hairline_off; }
 /* ---- 列表 / 滑杆：深色底上的默认件也要跟着皮肤走 ---- */
 QListWidget { background: @bg_sunken; color: @text; border: 1px solid @hairline;
               border-radius: 6px; min-height: @control_min; }
+QListWidget { background: @bg_sunken; selection-background-color: @bg_raised;
+              selection-color: @text; }
 QListWidget::item { padding: @sp_4 @sp_8; border-radius: 4px; }
 QListWidget::item:hover { background: @bg_panel; }
 QListWidget::item:selected { background: @bg_raised; color: @text; }

@@ -208,6 +208,10 @@ TIP_SHOT_TIP = '通过 QMP 保存当前画面为 PNG'
 
 TIP_FULL_FRAME_TIP = '显示整帧（含界面外的灰带）；再点回到只显示界面'
 
+# U4e C3：标签栏两侧 chevron 的提示（放得下时不出现，所以这两句只在溢出时能看到）
+TIP_TAB_SCROLL_LEFT_TIP = '向左滚动标签页'
+TIP_TAB_SCROLL_RIGHT_TIP = '向右滚动标签页'
+
 TIP_DEVICE_TIP = '选择要管理的固件包；运行期间切换会先关机'
 
 TIP_BACK_TIP = '点击画面左上角的返回位置'

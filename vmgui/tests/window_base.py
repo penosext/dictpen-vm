@@ -10,12 +10,15 @@
 from __future__ import annotations
 
 import os
+import traceback
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent, QObject  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QFileDialog,  # noqa: E402
+                               QMenu, QMessageBox, QWidget)
 
 from vmgui.backends.base import Frame  # noqa: E402
 from vmgui.config import Config  # noqa: E402
@@ -72,16 +75,125 @@ FRAME = Frame(pixels=bytes((40, 60, 90)) * (960 * 480), width=960, height=480,
               stride=960 * 3, fmt="rgb888")
 
 
+class StrayWindowGuard(QObject):
+    """U4e A3：整个测试期间盯着「非白名单顶层窗口的 Show」。
+
+    无名小窗口（U4e A1）的成因是无父 QWidget 被 show：它不在任何 layout 里、
+    也没有 objectName，肉眼只在某一帧看到一闪。等到断言几何/文案时它早没了，
+    所以只能从事件流上抓 —— 每个 Show 都记类名、objectName、标题、几何与调用栈。
+
+    白名单只放**明确打开的**窗口：控制台主窗口、菜单、消息框、文件对话框、tooltip。
+    新增顶层窗口必须先有 windowTitle 与 objectName，再登记到这里（界面设计.md 维护约束）。
+    """
+
+    ALLOWED_TYPES = (W.ConsoleWindow, QMenu, QMessageBox, QFileDialog)
+    # QToolTip 的实际类型在不同 Qt 绑定里是 QLabel/QTipLabel，objectName 恒为
+    # qtooltip_label（PySide6 实测），两个都认。
+    ALLOWED_NAMES = ("QTipLabel", "QMessageBox", "qtooltip_label")
+
+    def __init__(self, app, whitelist=()):
+        super().__init__()
+        self.app = app
+        self.whitelist = tuple(whitelist)
+        self.violations = []
+        self.shows = 0
+        self._allowed_ids = set()
+        app.installEventFilter(self)
+
+    def stop(self) -> None:
+        self.app.removeEventFilter(self)
+
+    def allow(self, *widgets) -> None:
+        """登记"本用例明确打开的顶层控件"（A4：新增顶层窗口必须登记）。"""
+        for widget in widgets:
+            if isinstance(widget, type):
+                self.whitelist = self.whitelist + (widget,)
+            else:
+                self._allowed_ids.add(id(widget))
+
+    def reset(self) -> None:
+        self.violations = []
+        self.shows = 0
+
+    def _allowed(self, widget) -> bool:
+        if id(widget) in self._allowed_ids:
+            return True
+        if isinstance(widget, self.ALLOWED_TYPES):
+            return True
+        if type(widget).__name__ in self.ALLOWED_NAMES:
+            return True
+        if widget.objectName() in self.ALLOWED_NAMES:
+            return True
+        return type(widget) in self.whitelist
+
+    @staticmethod
+    def _text(widget) -> str:
+        attr = getattr(widget, "text", None)
+        if callable(attr):
+            try:
+                return attr()
+            except Exception:
+                return ""
+        if isinstance(attr, QWidget) and hasattr(attr, "text"):
+            try:
+                return attr.text()
+            except Exception:
+                return ""
+        return ""
+
+    @staticmethod
+    def _chain(widget) -> list:
+        out = []
+        node = widget.parentWidget()
+        while node is not None and len(out) < 6:
+            out.append(f"{type(node).__name__}#{node.objectName()}")
+            node = node.parentWidget()
+        return out
+
+    def eventFilter(self, obj, event):                # noqa: N802
+        if event.type() == QEvent.Show and isinstance(obj, QWidget) \
+                and obj.isWindow() and not self._allowed(obj):
+            self.shows += 1
+            self.violations.append({
+                "cls": type(obj).__name__,
+                "name": obj.objectName(),
+                "title": obj.windowTitle(),
+                "geom": [obj.width(), obj.height()],
+                "text": self._text(obj),
+                "parents": self._chain(obj),
+                "stack": "".join(traceback.format_stack()[-8:]),
+            })
+        return False
+
+    def report(self) -> str:
+        if not self.violations:
+            return "没有无名顶层窗口"
+        lines = [f"无名顶层窗口 Show {self.shows} 次，前 5 条："]
+        for item in self.violations[:5]:
+            lines.append(f"  {item['cls']}#{item['name']} title={item['title']!r} "
+                         f"geom={item['geom']} text={item['text']!r} "
+                         f"parents={item['parents']}")
+            lines.append("  " + item["stack"].replace("\n", "\n  ").rstrip())
+        return "\n".join(lines)
+
+
 class WindowTestBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
         cls._old_css = cls.app.styleSheet()
         cls.app.setStyleSheet(theme.stylesheet())
+        cls.guard = StrayWindowGuard(cls.app)
+        cls.addClassCleanup(cls.guard.stop)
 
     @classmethod
     def tearDownClass(cls):
         cls.app.setStyleSheet(cls._old_css)
+
+    def tearDown(self):
+        # U4e A3：任何窗口测试都不许闪出无名顶层窗口。
+        self.assertEqual(self.guard.violations, [], self.guard.report())
+        self.guard.reset()
 
     def setUp(self):
         self._saved = {name: getattr(H, name) for name in STUB_NAMES}
@@ -121,6 +233,8 @@ class WindowTestBase(unittest.TestCase):
             profiles=[], user_path=os.devnull)
         win = W.ConsoleWindow(cfg, Session(cfg), "p5", autostart=False,
                               width_source=width_source)
+        # U4e C4：窗口测试默认不做动效（脉冲/缓动），用例要测动画自己打开。
+        win.tabs.strip.reduce_motion = True
         # 注入点之外再停一遍：以后有人把 autostart 接错，测试也不会偷偷跑探针。
         for timer in (win._probe_timer, win._serial_timer, win._rate_timer):
             timer.stop()
@@ -149,5 +263,6 @@ class WindowTestBase(unittest.TestCase):
         return win
 
 
-__all__ = ["WindowTestBase", "FRAME", "FixedWidths", "REAL_TOOLBAR_WIDTHS",
-           "WIDE_TOOLBAR_WIDTHS", "REAL_STATUS_WIDTHS", "WIDE_STATUS_WIDTHS"]
+__all__ = ["WindowTestBase", "StrayWindowGuard", "FRAME", "FixedWidths",
+           "REAL_TOOLBAR_WIDTHS", "WIDE_TOOLBAR_WIDTHS", "REAL_STATUS_WIDTHS",
+           "WIDE_STATUS_WIDTHS"]

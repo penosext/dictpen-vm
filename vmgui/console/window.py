@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFile
                                QListWidgetItem,
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QSizePolicy, QStackedWidget, QStatusBar,
-                               QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
+                               QToolBar, QToolButton, QVBoxLayout, QWidget,
                                QWidgetAction, QFrame, QScrollArea, QGridLayout)
 
 from ..backends.base import BUTTON_LEFT, BUTTON_RIGHT, crop_rect
@@ -44,6 +44,8 @@ from ..view.canvas import Canvas
 from . import harness
 from . import texts as T
 from . import theme
+from .split_button import SplitToolButton
+from .tabs import ScrollableTabs
 
 log = vlog.get("console")
 
@@ -666,7 +668,14 @@ class StatusBadge(QWidget):
 
     def set_text(self, text: str) -> None:
         self.text.setText(text)
-        self.setVisible(bool(text))
+        if self.parentWidget() is None:
+            # U4e A1：无父的 QWidget 一 `setVisible(True)` 就成**顶层窗口**。
+            # 复现到的无名小窗口（96×12 客户区 + 标题栏）就是这里：
+            # `StatusBadge("诊断 暂无数据")` 在 `addWidget` 之前先把自己 show 了。
+            # 创建时必须带父（A2）；这一条只是兜底，绝不让人再踩。
+            self.setVisible(False)
+        else:
+            self.setVisible(bool(text))
 
 
 class ConsoleWindow(QMainWindow):
@@ -948,13 +957,13 @@ class ConsoleWindow(QMainWindow):
         sep()
 
         # 右侧：「⋯」溢出（「画面间隔」已移到状态栏，见 U4b 1.2）
-        spacer = QWidget()
+        spacer = QWidget(self.toolbar)
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         put_widget("spacer", spacer)
         self._sep_overflow = sep()
 
         self.overflow_menu = QMenu(self)
-        self.btn_overflow = QToolButton()
+        self.btn_overflow = QToolButton(self.toolbar)
         self.btn_overflow.setObjectName("overflowBtn")
         self.btn_overflow.setText("⋯")
         self.btn_overflow.setToolButtonStyle(Qt.ToolButtonTextOnly)
@@ -977,7 +986,7 @@ class ConsoleWindow(QMainWindow):
         self.chk_scan.setChecked(harness.scan_enabled())
         self.chk_scan.toggled.connect(self._scan_toggled)
         self.start_menu.addAction(self.chk_scan)
-        self.btn_start = QToolButton(self)
+        self.btn_start = SplitToolButton(self.toolbar)
         self.btn_start.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.btn_start.setPopupMode(QToolButton.MenuButtonPopup)
         self.btn_start.setDefaultAction(self.act_start)
@@ -987,7 +996,7 @@ class ConsoleWindow(QMainWindow):
         """1.2 分裂按钮：主键 = 关机，箭头菜单 = 「立即断电」（danger）。"""
         self.act_stop = self._tb_action(T.TB_STOP_BTN, self._stop_clicked)
         self.stop_menu = QMenu(self)
-        cut_box = QPushButton(T.TB_CUT_BTN)
+        cut_box = QPushButton(T.TB_CUT_BTN, self.stop_menu)
         cut_box.setProperty("kind", "danger")
         self.btn_cut = QWidgetAction(self)
         self.btn_cut.setText(T.TB_CUT_BTN)
@@ -997,7 +1006,7 @@ class ConsoleWindow(QMainWindow):
         self.btn_cut.setEnabled(False)
         self.btn_cut.triggered.connect(self._cut_clicked)
         self.stop_menu.addAction(self.btn_cut)
-        self.btn_stop = QToolButton(self)
+        self.btn_stop = SplitToolButton(self.toolbar)
         self.btn_stop.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.btn_stop.setPopupMode(QToolButton.MenuButtonPopup)
         self.btn_stop.setDefaultAction(self.act_stop)
@@ -1186,7 +1195,7 @@ class ConsoleWindow(QMainWindow):
         「适合窗口」= 现在那套自动算法（跟着分辨率走、拖过窗口就停）。
         选了具体倍率就**锁住**（分辨率变了也按这个倍率重排），点回「适合窗口」才解锁。
         """
-        self.btn_zoom = QToolButton()
+        self.btn_zoom = QToolButton(self.toolbar)
         self.btn_zoom.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.btn_zoom.setPopupMode(QToolButton.InstantPopup)
         self.btn_zoom.setToolTip(T.TIP_ZOOM_TIP)
@@ -1234,7 +1243,7 @@ class ConsoleWindow(QMainWindow):
         而这一族最贵的错就是对着错的机器动手 —— 七台各有一套状态盘、面板、rootfs。
         选择留在这里，执行还是「启动」那颗（它是灰的时候自己会说为什么）。
         """
-        self.btn_pack = QToolButton()
+        self.btn_pack = QToolButton(self.toolbar)
         self.btn_pack.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.btn_pack.setPopupMode(QToolButton.InstantPopup)
         self.btn_pack.setToolTip(TOOLTIPS[T.TB_PACK_BTN])
@@ -1378,28 +1387,31 @@ class ConsoleWindow(QMainWindow):
 
         self.lbl_frame_size = QLabel("")
         self.lbl_frame_size.setObjectName("statusFrame")
-        self.frame_badge = StatusBadge()
+        self.frame_badge = StatusBadge(parent=self.status_right)
         self.frame_badge.setVisible(False)
         self.lbl_zoom = QLabel("")
         self.lbl_zoom.setObjectName("statusZoom")
 
-        self.badges_box = QWidget()
+        self.badges_box = QWidget(self.status_right)
         self.badges_box.setObjectName("statusBadges")
         self._badges_lay = QHBoxLayout(self.badges_box)
         self._badges_lay.setContentsMargins(0, 0, 0, 0)
         self._badges_lay.setSpacing(8)
         # U4c D1：warn/bad 单独一只盒子 —— 窄窗只收 dismissible 的诊断，
         # 这类警告任何宽度都留在状态栏上（放不下才合并）。
-        self.warn_box = QWidget()
+        self.warn_box = QWidget(self.status_right)
         self.warn_box.setObjectName("statusWarnings")
         self._warn_lay = QHBoxLayout(self.warn_box)
         self._warn_lay.setContentsMargins(0, 0, 0, 0)
         self._warn_lay.setSpacing(8)
-        self.merged_warn = StatusBadge()
+        self.merged_warn = StatusBadge(parent=self.warn_box)
         self.merged_warn.setVisible(False)
         self._warn_lay.addWidget(self.merged_warn)
         self._status_badges = []
         self._warn_badges = []
+        self._diag_badges = []
+        self._warn_pool = []                 # U4e A2：warn/bad 与诊断各一个复用池
+        self._diag_pool = []
         self._warn_texts = []
         self._diag_present = False
         self._status_widget_items = {}
@@ -1451,18 +1463,38 @@ class ConsoleWindow(QMainWindow):
             full_w=gw, full_h=gh,
             crop=crop, crop_valid=crect.valid, crop_reason=crect.reason)
 
-    def _clear_badges(self) -> None:
-        for badge in self._status_badges:
-            layout = (self._warn_lay if badge.parentWidget() is self.warn_box
-                      else self._badges_lay)
-            layout.removeWidget(badge)
-            badge.deleteLater()
+    def _reset_badges(self) -> None:
+        """U4e A2：徽标**复用**，只改文本/状态/可见性，不再每次刷新 new 一批。
+
+        旧写法是 removeWidget + deleteLater + new StatusBadge()，两个毛病：
+        ① `deleteLater` 要等事件循环，1000 次刷新能积 5000+ 个控件（A1 探针实测 215→5469）；
+        ② new 出来的徽标没有父，`set_text()` 又直接 `setVisible(True)` —— 那是一个顶层窗口，
+           于是每次刷新都在工具条上闪一个 96×12 的无标题小窗口（A1 复现到的就是它）。
+        """
+        for badge in self._warn_pool + self._diag_pool:
+            badge.setVisible(False)
         self._status_badges = []
         self._warn_badges = []
         self._warn_texts = []
         self._diag_present = False
         self.merged_warn.setVisible(False)
         self.warn_box.setVisible(False)
+
+    def _fill_badges(self, pool: list, layout, items: list) -> list:
+        """按 items 复用 pool 里的徽标；多出来的隐藏，不够的带父新建。"""
+        parent = layout.parentWidget()
+        while len(pool) < len(items):
+            badge = StatusBadge(parent=parent)          # A2：创建必须带父
+            layout.addWidget(badge)
+            pool.append(badge)
+        for badge, item in zip(pool, items):
+            badge.set_state(item.state)
+            badge.set_text(item.text)
+            badge.setToolTip(item.tooltip)
+            badge.setVisible(True)
+        for badge in pool[len(items):]:
+            badge.setVisible(False)
+        return pool[:len(items)]
 
     def _render_status(self, dec: R.Decision) -> None:
         """U4b 1.1：窗口只渲染 `status_items()` 的结果。"""
@@ -1504,22 +1536,18 @@ class ConsoleWindow(QMainWindow):
             self._set_rate(rate.text)
             self._status_widget_items[self.lbl_rate] = rate.text
 
-        self._clear_badges()
-        warn_texts = []
-        diag = []
-        for item in right:
-            if item.kind != "badge":
-                continue
-            badge = StatusBadge(item.text, item.state)
-            badge.setToolTip(item.tooltip)
-            if item.state in ("warn", "bad"):
-                self._warn_lay.addWidget(badge)
-                self._warn_badges.append(badge)
-                warn_texts.append(item.text)
-            else:
-                self._badges_lay.addWidget(badge)
-                diag.append(item.text)
-            self._status_badges.append(badge)
+        self._reset_badges()
+        warn_items = [i for i in right
+                      if i.kind == "badge" and i.state in ("warn", "bad")]
+        diag_items = [i for i in right
+                      if i.kind == "badge" and i.state not in ("warn", "bad")]
+        self._warn_badges = self._fill_badges(self._warn_pool, self._warn_lay,
+                                              warn_items)
+        self._diag_badges = self._fill_badges(self._diag_pool, self._badges_lay,
+                                              diag_items)
+        self._status_badges = self._warn_badges + self._diag_badges
+        warn_texts = [i.text for i in warn_items]
+        diag = [i.text for i in diag_items]
         self._warn_texts = warn_texts
         self._diag_present = bool(diag)
         self.warn_box.setVisible(bool(self._warn_badges))
@@ -1637,7 +1665,9 @@ class ConsoleWindow(QMainWindow):
         """
         lay = QVBoxLayout(self.drawer)
         lay.setContentsMargins(0, 0, 0, 0)
-        self.tabs = QTabWidget()
+        self.tabs = ScrollableTabs(self.drawer)
+        self.tabs.strip.reduce_motion = bool(
+            self.cfg.get("display.reduce_motion", False))
         self.serial = self._log_pane()
         self.serial.setMaximumBlockCount(4000)
         self.serial_page = self._scroll_page(self.serial)
@@ -3269,6 +3299,10 @@ class ConsoleWindow(QMainWindow):
         `session.set_paused` 与「暂停画面」共用同一条通道，所以用 `_auto_paused`
         区分"我替你停的"和"你自己停的"，恢复时不要把人手动勾的暂停也解开。
         """
+        if event.type() == QEvent.ActivationChange:
+            # U4e C3：窗口失活时暂停标签栏的脉冲/缓动（看不见的呼吸只是白烧 CPU）。
+            if hasattr(self, "tabs"):
+                self.tabs.strip.set_active(self.isActiveWindow())
         if event.type() == QEvent.WindowStateChange:
             minimized = self.isMinimized()
             if minimized and not self._minimized:
@@ -3553,6 +3587,8 @@ class ConsoleWindow(QMainWindow):
     def showEvent(self, event) -> None:                            # noqa: N802
         """首次显示后工具条才有真实宽度，溢出「⋯」要在那一刻再算一次。"""
         super().showEvent(event)
+        if hasattr(self, "tabs"):
+            self.tabs.strip.set_active(True)
         if hasattr(self, "toolbar"):
             self._defer_overflow()
             self._defer_overflow()

@@ -42,6 +42,8 @@ DEFAULTS: dict[str, Any] = {
         "initial_zoom": 2.0,           # 初始窗口大小 = guest 尺寸 * 该值
         "background": "#101010",
         "pointer_marker": True,        # 画布内画触摸反馈环
+        # U4e C3：减少动效 —— 标签栏的脉冲提示与滚动缓动都关掉（无障碍/远程桌面）。
+        "reduce_motion": False,
         "crop": {"enabled": False, "x": 0, "y": 0, "w": 0, "h": 0},
     },
     "input": {
@@ -89,6 +91,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "display.initial_zoom": {"type": float, "min": 0.1, "label": "初始窗口倍数"},
     "display.background": {"type": str, "label": "背景色"},
     "display.pointer_marker": {"type": bool, "label": "画布内指针标记"},
+    "display.reduce_motion": {"type": bool, "label": "减少动效（关闭脉冲与缓动）"},
     "display.crop.enabled": {"type": bool, "label": "启用裁剪"},
     "display.crop.x": {"type": int, "min": 0, "label": "裁剪 x"},
     "display.crop.y": {"type": int, "min": 0, "label": "裁剪 y"},
