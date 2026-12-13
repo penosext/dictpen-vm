@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import traceback
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -69,6 +70,61 @@ class FixedWidths:
 
     def status_item(self, widget):
         return self.status.get(widget.objectName(), 0)
+
+
+class DialogStubs:
+    """M1：所有模态框的唯一替换点。
+
+    以前各用例散着写 `patch.object(QInputDialog, "getItem")`、`patch.object(
+    QFileDialog, "getOpenFileName")` —— 同一个框在不同文件里换法还不一样。
+    这里统一成一处：`with self.dialogs(item=..., open_file=..., directory=...)`，
+    返回的桩对象可直接断言（`dlg.open_file.assert_not_called()`）。
+
+    `item/open_file/directory` 接受：None（不设返回值）、普通返回值、列表
+    （依次作为 side_effect）、可调用对象（直接当 side_effect）。
+    """
+
+    def __init__(self, *, item=None, open_file=None, directory=None,
+                 message=None):
+        self.item = mock.MagicMock(name="QInputDialog.getItem")
+        self.open_file = mock.MagicMock(name="QFileDialog.getOpenFileName")
+        self.directory = mock.MagicMock(name="QFileDialog.getExistingDirectory")
+        self.warning = mock.MagicMock(name="QMessageBox.warning")
+        self.information = mock.MagicMock(name="QMessageBox.information")
+        self._set(self.item, item)
+        self._set(self.open_file, open_file)
+        self._set(self.directory, directory)
+        if message is not None:
+            self.warning.return_value = message
+            self.information.return_value = message
+        self._contexts = []
+
+    @staticmethod
+    def _set(stub, value):
+        if value is None:
+            return
+        if isinstance(value, list) or callable(value):
+            stub.side_effect = value
+        else:
+            stub.return_value = value
+
+    def __enter__(self):
+        self._contexts = [
+            mock.patch.object(W.QInputDialog, "getItem", self.item),
+            mock.patch.object(W.QFileDialog, "getOpenFileName", self.open_file),
+            mock.patch.object(W.QFileDialog, "getExistingDirectory", self.directory),
+            mock.patch.object(W.QMessageBox, "warning", self.warning),
+            mock.patch.object(W.QMessageBox, "information", self.information),
+        ]
+        for context in self._contexts:
+            context.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        for context in reversed(self._contexts):
+            context.__exit__(*exc)
+        self._contexts = []
+        return False
 
 
 FRAME = Frame(pixels=bytes((40, 60, 90)) * (960 * 480), width=960, height=480,
@@ -223,6 +279,10 @@ class WindowTestBase(unittest.TestCase):
         for name, fn in self._saved.items():
             setattr(H, name, fn)
 
+    def dialogs(self, **kwargs):
+        """统一的模态框桩工厂（用法见 DialogStubs）。"""
+        return DialogStubs(**kwargs)
+
     def make_window(self, *, running=False, width=1280, height=820,
                     show=True, resize=True, apply_decision=True,
                     width_source=None):
@@ -263,6 +323,6 @@ class WindowTestBase(unittest.TestCase):
         return win
 
 
-__all__ = ["WindowTestBase", "StrayWindowGuard", "FRAME", "FixedWidths",
-           "REAL_TOOLBAR_WIDTHS", "WIDE_TOOLBAR_WIDTHS", "REAL_STATUS_WIDTHS",
-           "WIDE_STATUS_WIDTHS"]
+__all__ = ["WindowTestBase", "StrayWindowGuard", "DialogStubs", "FRAME",
+           "FixedWidths", "REAL_TOOLBAR_WIDTHS", "WIDE_TOOLBAR_WIDTHS",
+           "REAL_STATUS_WIDTHS", "WIDE_STATUS_WIDTHS"]

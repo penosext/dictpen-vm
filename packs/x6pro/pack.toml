@@ -33,3 +33,16 @@ hooks = ["patches/prepare.sh"]
 extra = ["patches/libvmstorage.so", "patches/miniapp-wrapper.sh"]
 
 [adapt.replace]
+[bwrap]
+entry = "/usr/bin/miniapp"
+arch = "aarch64"
+display = "wayland"
+amr_battery = true
+amr_weston_touch = true
+touch_paths = ["/dev/input/by-path/axs_ts"]
+board_model = "Rockchip RK3562 MELON LP4 V10 Board"
+exec_helpers = true
+
+[bwrap.bind]
+"patches/libyocr.so" = "/oem/YoudaoDictPen/output/libs/libyocr.so"
+"patches/libYoudaoStitch.so" = "/oem/YoudaoDictPen/output/libs/libYoudaoStitch.so"

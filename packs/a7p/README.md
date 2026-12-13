@@ -125,3 +125,9 @@ runDictPen 链稳定，miniapp 常驻（420 MB VSZ）。
 - [ ] 存储页：等人在「适配层二进制补丁 / 放大状态盘 / 维持现状」里选一条（见上节）
 - [ ] 卡顿：如果人觉得还需要更快，再从 `dbuffer` 与 libfalcon 的格式循环下手
 
+
+## bwrap 内置 AMR 验证
+
+整机的 S21mountall.sh 调用 notify_APP_run_2nd.sh 进入第二阶段。带 AMR 启动时调用同一脚本，memoryApp 已返回应用和组件，原装设置（8080272425914438）安装与启动均返回 ret=0。启动后的 memoryApp 显示设置的 Page(index) 有 45 个界面元素。此前 DRM 扫描缓冲区为黑色，固件自身 capture 得到的 1020×266 图也全黑。启动前把 /tmp/.screen_state 从 screen_on=0 写为 screen_on=1，仍在 90 秒后首帧超时。当时画面与点击尚未通过。日志见 vm/bwrap/a7p-1796358666118042400.log 和 a7p-1796358882794163100.log。
+
+黑屏日志中，固件读取电池属性失败后调用了 `youdao_safe_powerdown`。带 AMR 启动时按整机 S00battery 提供电源属性，并启用该机型的触摸 FIFO。使用固件自带的设置验证，安装和启动均返回 0，约 100.7 秒出现画面。点击（668，141）从设置首页进入了带滑块的音量页。日志为 `vm/bwrap/a7p-1796359334901300200.log`。

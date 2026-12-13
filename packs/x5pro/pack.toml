@@ -77,3 +77,14 @@ extra       = ["patches/perl-tree",            # fixup 素材：Debian armhf per
 # 状态盘（MiB）：当前盘是 512M 早期建的（73% 占用）；加大只在创建时生效
 # （up --fresh 或删 vm/state-x5pro.img）。
 size_mb = 2048
+
+[bwrap]
+entry = "/usr/bin/miniapp.real"
+preload = ["/usr/lib/vmstorage/libvmstorage-armhf.so"]
+files = ["patches/get_pcba_version.sh", "patches/libvmstorage-armhf.so", "patches/libYoudaoStitch.so", "patches/libyocr.so"]
+touch_paths = ["/dev/input/by-path/axs_ts"]
+board_model = "Cvitek Cv1826 for Youdao Cherry V0 version"
+exec_helpers = true
+armhf_preload_source = "patches/updater-start.c"
+# winInputLoop 按 ARM 的 16 字节 input_event 读取面板坐标。
+amr_touch_fifo = true

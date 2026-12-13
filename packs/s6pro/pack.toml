@@ -122,3 +122,12 @@ profile = ""
 # 8 GiB（与 x7 一致）。容量只在创建状态盘时生效：改完要删掉旧的
 # vm/state-s6pro.img（或 up --fresh），已有的盘不会自动扩。
 size_mb = 8192
+
+[bwrap]
+entry = "/usr/bin/miniapp.real"
+preload = ["/usr/lib/vmstorage/libvmstorage-armhf.so"]
+files = ["patches/get_pcba_version.sh", "patches/libvmstorage-armhf.so", "patches/libYoudaoStitch.so", "patches/libyddal_business.so", "patches/libjsapi_export.so"]
+touch_paths = ["/dev/input/by-path/axs_ts"]
+board_model = "Cvitek Cv1826 for Youdao Cherry V0 version"
+exec_helpers = true
+amr_touch_fifo = true
