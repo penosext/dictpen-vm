@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import importlib
 import os
 import traceback
 import unittest
@@ -34,6 +35,18 @@ STUB_NAMES = ("packs_state", "panel", "vm_running", "current_pack",
               "fast_status", "state_image", "scan_enabled", "serial_tail",
               "machine_next", "state_mib", "guest_machine", "guest_fs_mib",
               "format_size")
+
+# M2：窗口被拆成 mixin 后，同一个符号在每个模块各有一份绑定；
+# 跨命名空间的桩必须按这份清单逐个盖（见 RuntimeStubs）。
+CONSOLE_MODULES = (
+    "vmgui.console.window", "vmgui.console.window_bwrap",
+    "vmgui.console.window_status", "vmgui.console.window_toolbar",
+    "vmgui.console.window_actions", "vmgui.console.window_view",
+    "vmgui.console.pages.common", "vmgui.console.pages.serial",
+    "vmgui.console.pages.command", "vmgui.console.pages.files",
+    "vmgui.console.pages.machine", "vmgui.console.pages.bluetooth",
+    "vmgui.console.pages.sound",
+)
 
 # U4d A2：Windows、Microsoft YaHei UI 13px、DPR 1.5 实测（U4c C1：
 # need_all=976、need_dev=728）。宽度表测试全部改为注入这张表，不再依赖
@@ -124,6 +137,129 @@ class DialogStubs:
         for context in reversed(self._contexts):
             context.__exit__(*exc)
         self._contexts = []
+        return False
+
+
+class RuntimeStubs:
+    """M2 4.1：窗口相关模块的**跨命名空间**统一打桩。
+
+    拆分后同一个符号在每个 mixin 模块里各有一份模块级绑定，只 patch
+    `vmgui.console.window` 那一份是无效的。这个上下文管理器一次盖住：
+
+    * `QMessageBox`：按模块替换绑定（`box` 传一个类，例如读文案的 `Box`）；
+    * `QInputDialog.getItem` / `QFileDialog.*`：类是共享对象，patch 类方法即可
+      覆盖所有模块的调用（不再按模块逐个换）；
+    * `threading.Thread`：所有模块引用同一个 threading 模块对象，patch 一次即可；
+    * `status_items`：按模块替换各自的绑定。
+
+    用法::
+
+        with self.runtime(box=Box):                 # 只换 QMessageBox
+        with self.runtime(thread=_SyncThread):      # 只换线程
+        with self.runtime(status=items):            # 只换状态条目
+    """
+
+    def __init__(self, *, box=None, item=None, open_file=None, directory=None,
+                 thread=None, status=None, message=None):
+        self._box = box
+        self._item = item
+        self._open_file = open_file
+        self._directory = directory
+        self._thread = thread
+        self._status = status
+        self._message = message
+        self._contexts = []
+
+    @staticmethod
+    def _modules():
+        return [importlib.import_module(name) for name in CONSOLE_MODULES]
+
+    def __enter__(self):
+        contexts = []
+        if self._box is not None:
+            for module in self._modules():
+                if hasattr(module, "QMessageBox"):
+                    contexts.append(mock.patch.object(module, "QMessageBox", self._box))
+        if self._item is not None:
+            contexts.append(mock.patch.object(W.QInputDialog, "getItem",
+                                              side_effect=self._item
+                                              if isinstance(self._item, list) or callable(self._item)
+                                              else None,
+                                              return_value=None if isinstance(self._item, list)
+                                              or callable(self._item) else self._item))
+        if self._open_file is not None:
+            contexts.append(mock.patch.object(W.QFileDialog, "getOpenFileName",
+                                              return_value=self._open_file))
+        if self._directory is not None:
+            contexts.append(mock.patch.object(W.QFileDialog, "getExistingDirectory",
+                                              return_value=self._directory))
+        if self._thread is not None:
+            contexts.append(mock.patch.object(W.threading, "Thread", self._thread))
+        if self._status is not None:
+            for module in self._modules():
+                if hasattr(module, "status_items"):
+                    contexts.append(mock.patch.object(module, "status_items",
+                                                      return_value=self._status))
+        if self._message is not None:
+            contexts.append(mock.patch.object(W.QMessageBox, "warning",
+                                              return_value=self._message))
+            contexts.append(mock.patch.object(W.QMessageBox, "information",
+                                              return_value=self._message))
+        self._contexts = contexts
+        for context in self._contexts:
+            context.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        for context in reversed(self._contexts):
+            context.__exit__(*exc)
+        self._contexts = []
+        return False
+
+
+def install_all(name, value):
+    """把模块级绑定 `name` 换到所有 console 模块；返回 {模块名: 旧值}。"""
+    saved = {}
+    for module in RuntimeStubs._modules():
+        if hasattr(module, name):
+            saved[module.__name__] = getattr(module, name)
+            setattr(module, name, value)
+    return saved
+
+
+def restore_all(name, saved):
+    for module_name, old in saved.items():
+        setattr(importlib.import_module(module_name), name, old)
+
+
+def install_thread(cls):
+    """跨模块统一替换 `threading.Thread`（所有模块引用同一个模块对象）。"""
+    import threading
+    old = threading.Thread
+    threading.Thread = cls
+    return old
+
+
+def restore_thread(old):
+    import threading
+    threading.Thread = old
+
+
+class AllBindings:
+    """`with AllBindings("QMessageBox", Box):` —— 一次盖住所有模块命名空间。"""
+
+    def __init__(self, name, value):
+        self.name = name
+        self.value = value
+        self.saved = {}
+
+    def __enter__(self):
+        self.saved = install_all(self.name, self.value)
+        return self
+
+    def __exit__(self, *exc):
+        restore_all(self.name, self.saved)
+        self.saved = {}
         return False
 
 
@@ -283,6 +419,10 @@ class WindowTestBase(unittest.TestCase):
         """统一的模态框桩工厂（用法见 DialogStubs）。"""
         return DialogStubs(**kwargs)
 
+    def runtime(self, **kwargs):
+        """跨模块运行时的统一桩（用法见 RuntimeStubs）。"""
+        return RuntimeStubs(**kwargs)
+
     def make_window(self, *, running=False, width=1280, height=820,
                     show=True, resize=True, apply_decision=True,
                     width_source=None):
@@ -323,6 +463,8 @@ class WindowTestBase(unittest.TestCase):
         return win
 
 
-__all__ = ["WindowTestBase", "StrayWindowGuard", "DialogStubs", "FRAME",
+__all__ = ["WindowTestBase", "StrayWindowGuard", "DialogStubs", "RuntimeStubs",
+           "AllBindings", "install_all", "restore_all", "install_thread",
+           "restore_thread", "CONSOLE_MODULES", "FRAME",
            "FixedWidths", "REAL_TOOLBAR_WIDTHS", "WIDE_TOOLBAR_WIDTHS",
            "REAL_STATUS_WIDTHS", "WIDE_STATUS_WIDTHS"]

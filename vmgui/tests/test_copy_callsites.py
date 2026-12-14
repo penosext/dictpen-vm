@@ -19,6 +19,7 @@ from vmgui.core import probe as P  # noqa: E402
 from vmgui.core import rules as R  # noqa: E402
 from vmgui.core.session import Session  # noqa: E402
 from vmgui.tests.test_units import _make_box  # noqa: E402
+from vmgui.tests.window_base import RuntimeStubs  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -81,7 +82,7 @@ class TestSwitchDialog(Base):
     def test_title_and_body_use_target_pack(self):
         win = self._window()
         Box = _make_box("cancel")
-        with mock.patch.object(W, "QMessageBox", Box):
+        with RuntimeStubs(box=Box):
             win._confirm_switch_while_running("a6pro")
         box = Box.instances[-1]
         self.assertEqual(box.title, "切换到 a6pro？")
@@ -101,7 +102,7 @@ class TestFreshDialogs(Base):
         size = 2 * 1024 ** 3
         Box = _make_box("cancel")
         with mock.patch.object(H, "state_image", lambda pack: (path, size)), \
-                mock.patch.object(W, "QMessageBox", Box):
+                RuntimeStubs(box=Box):
             win._fresh_clicked()
         box = Box.instances[-1]
         self.assertEqual(box.title, T.DLG_FRESH_TITLE)
@@ -111,7 +112,7 @@ class TestFreshDialogs(Base):
 
         reason = "可用空间不足（需要 2.1\u00a0GiB，可用 1.0\u00a0GiB）"
         Box = _make_box("cancel")
-        with mock.patch.object(W, "QMessageBox", Box):
+        with RuntimeStubs(box=Box):
             win._fresh_backup_failed(reason)
         box = Box.instances[-1]
         self.assertEqual(box.title, T.DLG_FRESH_ABORT_TITLE)
@@ -138,7 +139,7 @@ class TestDialogUnits(Base):
         Box = _make_box("cancel")
         with mock.patch.object(H, "state_image",
                                lambda pack: (path, 2 * 1024 ** 3)), \
-                mock.patch.object(W, "QMessageBox", Box):
+                RuntimeStubs(box=Box):
             win._fresh_clicked()
         box = Box.instances[-1]
         self.assertEqual(box.minimum_width, W.DIALOG_MIN_WIDTH)
@@ -149,7 +150,7 @@ class TestDialogUnits(Base):
         win = self._window()
         reason = "可用空间不足（需要 2.1\u00a0GiB，可用 1.0\u00a0GiB）"
         Box = _make_box("cancel")
-        with mock.patch.object(W, "QMessageBox", Box):
+        with RuntimeStubs(box=Box):
             win._fresh_backup_failed(reason)
         box = Box.instances[-1]
         self.assertEqual(box.minimum_width, W.DIALOG_MIN_WIDTH)

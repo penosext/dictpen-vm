@@ -189,9 +189,9 @@ class TestWarnBadgesAlwaysVisible(WindowTestBase):
     def _window(self, items, width_source=None):
         win = self.make_window(running=True, width=1280, height=900,
                                width_source=width_source or FixedWidths())
-        patcher = mock.patch.object(W, "status_items", return_value=items)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        patcher = self.runtime(status=items)
+        patcher.__enter__()
+        self.addCleanup(patcher.__exit__, None, None, None)
         win._render_status(R.Decision(R.VIEW_NONE))
         self.app.processEvents()
         return win
@@ -260,7 +260,7 @@ class TestRealFontSmoke(WindowTestBase):
         items = [W.Item("right", "zoom", "0.9×", "none", "", 20),
                  W.Item("right", "rate", "画面间隔 220 ms", "none", "", 40),
                  W.Item("right", "badge", "状态盘 97%", "warn", "快满", 10)]
-        with mock.patch.object(W, "status_items", return_value=items):
+        with self.runtime(status=items):
             for width in (900, 1024, 1280):
                 with self.subTest(width=width):
                     win.resize(width, 900)

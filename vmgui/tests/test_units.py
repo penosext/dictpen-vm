@@ -29,6 +29,8 @@ from vmgui.console import theme                                       # noqa: E4
 from vmgui.core import rules as R                                     # noqa: E402
 from vmgui.core.session import Session                                # noqa: E402
 from vmgui.input import mapper                                        # noqa: E402
+from vmgui.tests.window_base import (install_all, install_thread,      # noqa: E402
+                                     restore_all, restore_thread)
 from vmgui.view import scaling                                        # noqa: E402
 
 
@@ -1829,12 +1831,11 @@ class TestPackSwitcher(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "vm_running", runs[0])
         self.addCleanup(setattr, W.harness, "current_pack", runs[1])
         self.addCleanup(setattr, W.harness, "stop_vm", runs[2])
-        self.addCleanup(setattr, W.threading, "Thread", runs[3])
-        self.addCleanup(setattr, W, "QMessageBox", runs[4])
+        self.addCleanup(restore_thread, runs[3])
         stopped = []
         W.harness.stop_vm = lambda force=False: stopped.append(force) or (0, "poweroff ok")
         Box = _make_box("ok")
-        W.QMessageBox = Box
+        self.addCleanup(restore_all, "QMessageBox", install_all("QMessageBox", Box))
         win._pack_chosen("x7")
         self.assertEqual(stopped, [False], "该请客机自己 poweroff，不是拔插头")
         self.assertEqual(len(threads), 1, "确认之后只该起「关机」那一趟，不许顺手起机")
@@ -1854,11 +1855,10 @@ class TestPackSwitcher(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "vm_running", runs[0])
         self.addCleanup(setattr, W.harness, "current_pack", runs[1])
         self.addCleanup(setattr, W.harness, "stop_vm", runs[2])
-        self.addCleanup(setattr, W, "QMessageBox", runs[4])
         called = []
         W.harness.stop_vm = lambda force=False: called.append(1) or (0, "")
         Box = _make_box("cancel")
-        W.QMessageBox = Box
+        self.addCleanup(restore_all, "QMessageBox", install_all("QMessageBox", Box))
         win._pack_chosen("x7")
         self.assertEqual(win.pack, "x6pro")
         self.assertEqual(called, [], "按「取消」绝不能顺手把正在看的这台关掉")
@@ -1873,10 +1873,10 @@ class TestPackSwitcher(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "vm_running", runs[0])
         self.addCleanup(setattr, W.harness, "current_pack", runs[1])
         self.addCleanup(setattr, W.harness, "stop_vm", runs[2])
-        self.addCleanup(setattr, W.threading, "Thread", runs[3])
-        self.addCleanup(setattr, W, "QMessageBox", runs[4])
+        self.addCleanup(restore_thread, runs[3])
         W.harness.stop_vm = lambda force=False: (1, "guest 不认")
-        W.QMessageBox = _make_box("ok")
+        self.addCleanup(restore_all, "QMessageBox",
+                        install_all("QMessageBox", _make_box("ok")))
         win._pack_chosen("x7")
         self.assertEqual(win.pack, "x6pro", "没关掉就切成 x7，那一屏读数全是假的")
         self.assertEqual(win._pending_pack, "", "半截状态不能留着，下一轮回执会把它当成新指令")
@@ -1904,8 +1904,7 @@ class TestPackSwitcher(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "vm_running", runs[0])
         self.addCleanup(setattr, W.harness, "current_pack", runs[1])
         self.addCleanup(setattr, W.harness, "stop_vm", runs[2])
-        self.addCleanup(setattr, W.threading, "Thread", runs[3])
-        self.addCleanup(setattr, W, "QMessageBox", runs[4])
+        self.addCleanup(restore_thread, runs[3])
         saved_start = W.harness.start_vm
         W.harness.start_vm = lambda pack, fresh=False, **k: (0, f"up {pack}")
         self.addCleanup(setattr, W.harness, "start_vm", saved_start)
@@ -1993,7 +1992,7 @@ class TestPackSwitcher(unittest.TestCase):
             def join(self, timeout=None):
                 return None
 
-        W.threading.Thread = _Sync
+        install_thread(_Sync)
         W.harness.vm_running = lambda: True
         W.harness.current_pack = lambda: "x6pro"
         return old, ran
@@ -2054,10 +2053,10 @@ class TestConsoleKeys(unittest.TestCase):
 
         W.harness.vm_running = lambda: running
         W.harness.run_dpctl = _run
-        W.threading.Thread = _Sync
+        install_thread(_Sync)
         self.addCleanup(setattr, W.harness, "vm_running", old[0])
         self.addCleanup(setattr, W.harness, "run_dpctl", old[1])
-        self.addCleanup(setattr, W.threading, "Thread", old[2])
+        self.addCleanup(restore_thread, old[2])
         return calls, notes
 
     def test_toolbar_has_home_and_volume_only(self):
@@ -2198,9 +2197,9 @@ class TestConsoleFast(unittest.TestCase):
                 return None
 
         W.harness.start_vm_fast = lambda pack: (calls.append(pack) or (0, "ok"))
-        W.threading.Thread = _Sync
+        install_thread(_Sync)
         self.addCleanup(setattr, W.harness, "start_vm_fast", old[0])
-        self.addCleanup(setattr, W.threading, "Thread", old[1])
+        self.addCleanup(restore_thread, old[1])
         win._fast_start_clicked()
         self.assertEqual(calls, ["x6pro"])
 
@@ -2443,9 +2442,9 @@ class TestConsolePointerBounds(unittest.TestCase):
             def join(self, timeout=None):
                 return None
 
-        W.threading.Thread = _Sync
+        install_thread(_Sync)
         W.time.sleep = lambda _s: None
-        self.addCleanup(setattr, W.threading, "Thread", saved[0])
+        self.addCleanup(restore_thread, saved[0])
         self.addCleanup(setattr, W.time, "sleep", saved[1])
 
         self.win._on_mouse_press(QPointF(self.t.ox + 10, self.t.oy + 10), BUTTON_RIGHT)
@@ -2624,10 +2623,10 @@ class TestConsoleSndCancel(unittest.TestCase):
 
         W.harness.vm_running = lambda: True
         W.harness.GuestJob = _Job
-        W.threading.Thread = _Thread
+        install_thread(_Thread)
         self.addCleanup(setattr, W.harness, "vm_running", old[0])
         self.addCleanup(setattr, W.harness, "GuestJob", old[1])
-        self.addCleanup(setattr, W.threading, "Thread", old[2])
+        self.addCleanup(restore_thread, old[2])
         return jobs
 
     def test_new_action_interrupts_previous(self):

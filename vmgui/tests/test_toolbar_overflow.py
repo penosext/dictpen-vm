@@ -142,7 +142,7 @@ class TestSplitButtons(Base):
         sync = _SyncThread
         with mock.patch.object(W.harness, "start_vm",
                                lambda pack, scan=False: (calls.append((pack, scan)) or (0, ""))), \
-                mock.patch.object(W.threading, "Thread", sync):
+                self.runtime(thread=sync):
             win.btn_start.click()
         self.assertEqual(calls, [("p5", True)])
 
@@ -152,7 +152,7 @@ class TestSplitButtons(Base):
         calls = []
         with mock.patch.object(W.harness, "stop_vm",
                                lambda force=False: (calls.append(force) or (0, ""))), \
-                mock.patch.object(W.threading, "Thread", _SyncThread):
+                self.runtime(thread=_SyncThread):
             win.btn_cut.trigger()
         self.assertEqual(calls, [True], "菜单项必须和原 btn_cut 同一处理函数")
 

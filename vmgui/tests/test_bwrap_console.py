@@ -13,10 +13,11 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt, Signal  # noqa: E402
 from PySide6.QtTest import QSignalSpy, QTest  # noqa: E402
-from PySide6.QtWidgets import QLabel, QPushButton, QWidget  # noqa: E402
+from PySide6.QtWidgets import QLabel, QWidget  # noqa: E402
 
 from vmgui.console import harness, texts as T  # noqa: E402
 from vmgui.console import window as W  # noqa: E402
+from vmgui.console import window_bwrap as WB  # noqa: E402
 from vmgui.console.bwrap_view import BwrapView  # noqa: E402
 from vmgui.tests.test_toolbar_overflow import CASES_REAL, ITEM_NAMES  # noqa: E402
 from vmgui.tests.window_base import FixedWidths, WindowTestBase  # noqa: E402
@@ -70,24 +71,13 @@ class BwrapTestBase(WindowTestBase):
         return self.make_window(**kwargs)
 
     def open_bwrap(self, win, *, item=("s6pro", True), view_cls=FakeBwrapView):
-        with self.dialogs(item=item), mock.patch.object(W, "BwrapView", view_cls):
+        with self.dialogs(item=item), mock.patch.object(WB, "BwrapView", view_cls):
             win.act_bwrap.trigger()
         return win._bwrap_view
 
 
 class TestBwrapConsole(BwrapTestBase):
-    """真实 BwrapView 的路由用例（不启动 QProcess，只构造）。
-
-    已知缺陷（M1 只记录、不修，见 E）：`BwrapView.__init__` 里 `open_button`
-    先 `setVisible(reuse)` 后被布局收养 —— 那一瞬间它是无父顶层按钮，会闪一次
-    「无名小窗口」。所以本类只放行 `QPushButton` 这一种已知瞬态窗口；
-    「bwrap 视图期间不得有其它无名窗口」由 `TestBwrapLifecycle` 用视图桩证明。
-    """
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.guard.allow(QPushButton)
+    """真实 BwrapView 的路由用例（不启动 QProcess，只构造）。"""
 
     def test_homepage_has_no_amr_and_returns_to_console(self):
         win = self.window()
@@ -144,6 +134,22 @@ class TestBwrapConsole(BwrapTestBase):
                          "--amr", "/local/my app.amr"],))
         worker.return_value.start.assert_called_once()
         self.assertIsNone(win._bwrap_view)
+
+    def test_title_follows_view_and_restores(self):
+        """bwrap 页标题 = 视图标题行；会结束后恢复原标题（reuse 与非 reuse 各一遍）。"""
+        for entry in ("act_bwrap", "act_miniapp_reuse"):
+            with self.subTest(entry=entry):
+                win = self.window()
+                original = win.windowTitle()
+                dialogs = {"item": ("s6pro", True)}
+                if entry == "act_miniapp_reuse":
+                    dialogs["open_file"] = ("/first.amr", "")
+                with self.dialogs(**dialogs), mock.patch.object(BwrapView, "start"):
+                    getattr(win, entry).trigger()
+                view = win._bwrap_view
+                self.assertEqual(win.windowTitle(), view.caption.text())
+                view.finished.emit(0, "")
+                self.assertEqual(win.windowTitle(), original)
 
     def test_close_before_first_frame(self):
         # 子进程等待输入管道 EOF，验证刚点启动就关窗也会等到启动器退出。

@@ -17,6 +17,7 @@ from vmgui.console import harness  # noqa: E402
 from vmgui.console import texts as T  # noqa: E402
 from vmgui.console import window as W  # noqa: E402
 from vmgui.core.session import Session  # noqa: E402
+from vmgui.tests.window_base import RuntimeStubs  # noqa: E402
 
 Usage = collections.namedtuple("Usage", "total used free")
 
@@ -188,7 +189,7 @@ class TestFreshUiFlow(unittest.TestCase):
     def _run(self, free):
         with mock.patch.object(harness.shutil, "disk_usage",
                                return_value=Usage(1, 1, free)), \
-                mock.patch.object(W.threading, "Thread", ImmediateThread):
+                RuntimeStubs(thread=ImmediateThread):
             self.win._fresh_work("x6pro")
 
     def test_failure_skip_continues_once(self):
