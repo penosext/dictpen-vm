@@ -1167,3 +1167,61 @@ def err_fresh_warning_body(location):
     return (f'将删除状态盘文件 {location}，只影响该固件包。\n'
             '/userdata 与 /userdisk 的内容会全部丢失。\n'
             '重建前会检查可用空间并复制 .bak；空间不足或复制失败会中止。')
+
+
+# ---- TERM：终端面板 ----
+
+TB_TERMINAL_BTN = '终端'
+
+TIP_TERMINAL_TIP = '显示或隐藏终端面板（Ctrl+`）'
+
+TB_TERM_RECONNECT_BTN = '重新连接'
+
+TB_TERM_EXTERNAL_BTN = '在外部终端打开'
+
+TB_TERM_NEWWIN_BTN = '在新窗口打开'
+
+STATUS_TERM_NO_VM_STATE = '虚拟机未运行'
+
+STATUS_TERM_CONNECTING_STATE = '正在连接…'
+
+STATUS_TERM_CONNECTED_STATE = '已连接'
+
+STATUS_TERM_CLOSED_STATE = '连接已断开'
+
+STATUS_TERM_FAILED_STATE = '连接失败'
+
+STATUS_TERM_RECONNECTED_LOG = '—— 已重新连接 ——'
+
+STATUS_TERM_BANNER_CLOSED_LOG = '连接已断开；终端内容仍可查看与复制'
+
+STATUS_TERM_CLIPBOARD_LOG = '已把命令复制到剪贴板'
+
+STATUS_TERM_EXTERNAL_FAILED_LOG = '没有可用的外部终端；命令已复制到剪贴板'
+
+STATUS_TERM_OPENING_LOG = '正在打开外部终端…'
+
+CMD_SHELL_CANCEL_BTN = '取消'
+
+CMD_SHELL_RUN_BTN = '运行'
+
+
+def cmd_shell_timeout_log(timeout_s):
+    """命令超时：timeout_s 为超时秒数。"""
+    return f'已超时（{timeout_s} 秒）'
+
+
+def dlg_term_window_title(pack):
+    """新窗口标题：pack 为固件包名文本。"""
+    return f'终端 · {pack}'
+
+
+def status_term_failed_body(kind):
+    """连接失败正文：kind 为 SessionError 的类别文本。"""
+    return {
+        'not_running': '虚拟机未运行或终端端口不通。先启动虚拟机，再重新连接。',
+        'timeout': '连接超时。虚拟机可能仍在启动，稍后重新连接。',
+        'auth': 'SSH 私钥认证失败。确认 tools/ssh 下的密钥与客机一致后重新连接。',
+        'host_key': 'SSH 主机密钥不兼容。重建虚拟机或换用兼容密钥后重新连接。',
+        'other': '连接失败。可重新连接，或查看详情。',
+    }.get(kind, '连接失败。可重新连接，或查看详情。')

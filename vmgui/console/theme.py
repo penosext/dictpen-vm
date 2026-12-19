@@ -58,6 +58,8 @@ TOKENS = {
     "border_control": "#6b727c",  # 输入框/复选框/滑杆槽
     "selection_bg": "#2f5fbf",
     "selection_text": "#ffffff",
+    "term_cursor": "#5b8def",      # 终端光标（对 bg_sunken 5.9:1）
+    "term_selection": "#2f5fbf",   # 终端选区底（text 叠在其上 5.0:1）
     "scrollbar":  "#3a3f46",
     "mono":       "'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace",
     "ui":         "'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif",
@@ -290,6 +292,15 @@ QMenu { background: @bg_panel; color: @text; border: 1px solid @hairline;
 QMenu::item { padding: @sp_4 @sp_16; border-radius: 4px; }
 QMenu::item:selected { background: @bg_raised; }
 QMenu::separator { height: 1px; background: @hairline; margin: @sp_4 @sp_8; }
+QWidget#terminalPanel { background: @bg_panel; border-top: 1px solid @hairline; }
+QFrame#termBanner { background: @bg_raised; border: 1px solid @hairline;
+                    border-radius: 4px; }
+QLabel#termStatusDot { min-width: 8px; max-width: 8px; min-height: 8px;
+                       max-height: 8px; border-radius: 4px; background: @text_faint; }
+QLabel#termStatusDot[state="connected"] { background: @success; }
+QLabel#termStatusDot[state="connecting"] { background: @warn; }
+QLabel#termStatusDot[state="failed"] { background: @danger; }
+QLabel#termHint { color: @text_faint; }
 """
 
 

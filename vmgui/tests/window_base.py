@@ -42,6 +42,8 @@ CONSOLE_MODULES = (
     "vmgui.console.window", "vmgui.console.window_bwrap",
     "vmgui.console.window_status", "vmgui.console.window_toolbar",
     "vmgui.console.window_actions", "vmgui.console.window_view",
+    "vmgui.console.window_const", "vmgui.console.window_pure",
+    "vmgui.console.bwrap_view",
     "vmgui.console.pages.common", "vmgui.console.pages.serial",
     "vmgui.console.pages.command", "vmgui.console.pages.files",
     "vmgui.console.pages.machine", "vmgui.console.pages.bluetooth",
@@ -55,7 +57,8 @@ REAL_TOOLBAR_WIDTHS = {
     "btn_pack": 79, "btn_start": 63, "act_fast": 73, "act_fast_save": 73,
     "btn_stop": 47, "act_restart": 47, "act_escape": 47, "home": 56,
     "vol_down": 60, "vol_up": 60, "act_shot": 47, "chk_pause": 73,
-    "btn_zoom": 77, "act_drawer": 72, "spacer": 0, "btn_overflow": 31,
+    "btn_zoom": 77, "act_terminal": 47, "act_drawer": 72, "spacer": 0,
+    "btn_overflow": 31,
 }
 
 # 第二组「宽字体」：同样只改宽度，不变式必须继续成立。
@@ -281,7 +284,7 @@ class StrayWindowGuard(QObject):
     ALLOWED_TYPES = (W.ConsoleWindow, QMenu, QMessageBox, QFileDialog)
     # QToolTip 的实际类型在不同 Qt 绑定里是 QLabel/QTipLabel，objectName 恒为
     # qtooltip_label（PySide6 实测），两个都认。
-    ALLOWED_NAMES = ("QTipLabel", "QMessageBox", "qtooltip_label")
+    ALLOWED_NAMES = ("QTipLabel", "QMessageBox", "qtooltip_label", "TerminalWindow")
 
     def __init__(self, app, whitelist=()):
         super().__init__()

@@ -87,9 +87,9 @@ def split_runs(row, n, has_glyph):
         i = j
     return runs
 
-# theme.py 缺的令牌：先本地定义，等决定是否进 theme。
-CURSOR_COLOR = theme.TOKENS["accent"]
-SELECTION_COLOR = theme.TOKENS["accent"]
+# theme 令牌：光标与选区颜色；term_view 不再保留本地颜色常量。
+CURSOR_COLOR = theme.TOKENS["term_cursor"]
+SELECTION_COLOR = theme.TOKENS["term_selection"]
 
 
 def _mono_family() -> str:
@@ -529,10 +529,10 @@ class TerminalView(QWidget):
                 continue
             p.setFont(self._font_for(cell.bold, cell.underline))
             p.setPen(fg if fg is not None else self._fg())
-            if (j - i == 1 and not (text.isascii() and text.isprintable())):
-                for k, glyph in enumerate(text):
-                    p.drawText(QPointF((i + k) * cw,
-                                       y * ch + self._ascent), glyph)
+            if j - i == 1 and not (text.isascii() and text.isprintable()):
+                # T3 1.1：一个格子里有多个码点（组合字符/变体选择符）时整段画在
+                # 该格起点，绝不把后续码点挪到相邻格。
+                p.drawText(QPointF(i * cw, y * ch + self._ascent), text)
             else:
                 # 每 N 格在新 run 起点重新锚定，避免 advance 误差跨 80 列累积。
                 p.drawText(QPointF(i * cw, y * ch + self._ascent), text)
@@ -741,6 +741,13 @@ class TerminalView(QWidget):
         if key in (Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt,
                    Qt.Key_Meta, Qt.Key_CapsLock, Qt.Key_NumLock):
             return
+        # T3 1.3：放行的窗口级快捷键（Ctrl+B / Ctrl+` / F11）不在这里吞掉；
+        # Ctrl+B / Ctrl+` 由 QAction 快捷键接走，F11 交回父窗口切全屏。
+        for seq in self._passthrough:
+            if (seq.count() and seq[0].key() == key
+                    and seq[0].keyboardModifiers() == mods):
+                event.ignore()
+                return
         if self._handle_clipboard_key(event):
             return
         name, modifiers, text = map_qt_key(event)

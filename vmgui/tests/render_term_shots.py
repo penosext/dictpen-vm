@@ -63,6 +63,11 @@ def main(argv=None) -> int:
 
     def make_view(cols=80, rows=24):
         v = TerminalView()
+        # T3 0.3：渲染确定性 —— 关掉光标闪烁（reduce_motion），两次运行逐像素一致。
+        v.reduce_motion = True
+        v._cursor_blink = False
+        v._blink.stop()
+        v._blink_on = True
         if args.nohint:
             from PySide6.QtGui import QFont
             v._base_font.setHintingPreference(QFont.PreferNoHinting)

@@ -40,7 +40,7 @@ from .split_button import SplitToolButton
 from .tabs import ScrollableTabs
 from bwrap_launch import DIRECT_INIT_PACKS
 
-from .window_const import (log, STATUS_BAR_PX, PROBE_INTERVAL_MS, SERIAL_INTERVAL_MS, RATE_STALE_FLOOR_S, RATE_STALE_FACTOR, RATE_TICK_MS, RESIZE_TOLERANCE_PX, KEY_DISK_FULL, BRANCH_DISK_PCT_CORE, BRANCH_DISK_PCT, BRANCH_DISK_CORE, LOG_FRAME_SIZE_MISMATCH, FRESH_CONFIRM_CHOICES, FRESH_ABORT_CHOICES, RESERVED_TERMINAL_SHORTCUTS, TOGGLE_SIDEBAR_SHORTCUT, TOOLTIPS, WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT, DEFAULT_HEIGHT_RATIO, DIALOG_MIN_WIDTH, OVERFLOW_GROUPS, ALWAYS_VISIBLE, SHELL_PLACEHOLDER, SHELL_INPUT_PLACEHOLDER, FILE_DEFAULT_DIR, AMR_FILTER, AMR_SUFFIX, COREFILE_DIR, COREFILE_LS_CMD, TAIL_LINE_MAX, ESCAPE_TAP_RATIO, TAP_HOLD_MS, BACK_SWIPE_STEPS, BACK_SWIPE_STEP_DELAY_S, BACK_SWIPE_DISTANCE_RATIO, BT_REPORT_CMD, BT_UP_CMD, BT_SCAN_CMD, SND_CTL, SND_TONE)
+from .window_const import (log, STATUS_BAR_PX, PROBE_INTERVAL_MS, SERIAL_INTERVAL_MS, RATE_STALE_FLOOR_S, RATE_STALE_FACTOR, RATE_TICK_MS, RESIZE_TOLERANCE_PX, KEY_DISK_FULL, BRANCH_DISK_PCT_CORE, BRANCH_DISK_PCT, BRANCH_DISK_CORE, LOG_FRAME_SIZE_MISMATCH, FRESH_CONFIRM_CHOICES, FRESH_ABORT_CHOICES, RESERVED_TERMINAL_SHORTCUTS, TOGGLE_SIDEBAR_SHORTCUT, TERMINAL_SHORTCUT, TOOLTIPS, WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT, DEFAULT_HEIGHT_RATIO, DIALOG_MIN_WIDTH, OVERFLOW_GROUPS, ALWAYS_VISIBLE, SHELL_PLACEHOLDER, SHELL_INPUT_PLACEHOLDER, FILE_DEFAULT_DIR, AMR_FILTER, AMR_SUFFIX, COREFILE_DIR, COREFILE_LS_CMD, TAIL_LINE_MAX, ESCAPE_TAP_RATIO, TAP_HOLD_MS, BACK_SWIPE_STEPS, BACK_SWIPE_STEP_DELAY_S, BACK_SWIPE_DISTANCE_RATIO, BT_REPORT_CMD, BT_UP_CMD, BT_SCAN_CMD, SND_CTL, SND_TONE)
 from .window_pure import (set_kind, _wrap_hard, owner_display, fresh_warning_text, disk_full_note, identity_note, app_adapt_note, app_missing_ls_cmd, escape_tap_point, open_path, _size_text, space_note, amr_target, _zoom_text, _age_text, snd_report_cmd, parse_snd_report, parse_bt_report, _EmptyPane, _crop_image_file)
 from .window_status import (Item, StatusBadge, StatusInput, _crop_tooltip, _diag_entries, status_items)
 
@@ -128,6 +128,12 @@ class ToolbarMixin:
         put("chk_pause", self.chk_pause)
         self._build_zoom_menu()
         put_widget("btn_zoom", self.btn_zoom)
+        self.act_terminal = self._tb_action(T.TB_TERMINAL_BTN, self._toggle_terminal,
+                                            checkable=True)
+        self.act_terminal.setToolTip(T.TIP_TERMINAL_TIP)
+        self.act_terminal.setShortcut(QKeySequence(TERMINAL_SHORTCUT))
+        self.act_terminal.setChecked(False)
+        put("act_terminal", self.act_terminal)
         self.act_drawer = self._tb_action(T.TB_SIDEBAR_BTN, self._toggle_drawer,
                                           checkable=True)
         self.act_drawer.setShortcut(QKeySequence(TOGGLE_SIDEBAR_SHORTCUT))
@@ -528,6 +534,8 @@ class ToolbarMixin:
         """
         self.pack = name
         self._pending_pack = ""
+        if hasattr(self, "terminal_panel"):
+            self.terminal_panel.refresh_pack()
         # 颜色通道是按包算的，而帧是逐帧取的：`Session.start()` 里只问一次，
         # 从 a6pro/a7pro 切走（或切进来）就会整屏 R/B 反着显示（2026-10-22 实测）。
         self.session.set_swap_rb(harness.swap_rb(name))

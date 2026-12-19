@@ -76,6 +76,55 @@ class TestAnchor(unittest.TestCase):
         v.close()
 
 
+class TestCombiningCell(unittest.TestCase):
+    """T3 1.1：一个格子里多个码点（e + U+0301）整段画在该格起点，不挪到相邻格。"""
+
+    def _view(self):
+        v = TerminalView()
+        v._cell_w, v._cell_h, v._ascent = 10.0, 16.0, 12.0
+        v._has_glyph = lambda ch: True
+        return v
+
+    def test_combining_mark_stays_in_its_cell(self):
+        v = self._view()
+        p = FakePainter()
+        row = [Cell("e\u0301"), Cell("x", fg=(255, 0, 0))] + [Cell(" ")] * 6
+        v._paint_row(p, 0, 0, row, None)
+        xs = [a[0].x() for a in p.texts]
+        texts = [a[1] for a in p.texts]
+        self.assertEqual(texts, ["e\u0301", "x"])
+        self.assertEqual(xs, [0.0, v._cell_w], "x 必须仍在第 2 格起点")
+        v.close()
+
+    def test_x_centroid_unchanged_by_combining_mark(self):
+        from PySide6.QtGui import QPainter
+        v = self._view()
+        base = QImage(40, 16, QImage.Format_ARGB32_Premultiplied)
+        base.fill(QColor("#000000"))
+
+        def centroid(cells):
+            img = base.copy()
+            p = QPainter(img)
+            v._paint_row(p, 0, 0, cells, None)
+            p.end()
+            x0, x1 = int(v._cell_w), int(2 * v._cell_w)
+            total = sx = 0.0
+            for yy in range(img.height()):
+                for xx in range(x0, x1):
+                    color = QColor(img.pixel(xx, yy))
+                    weight = color.red() + color.green() + color.blue()
+                    if weight:
+                        total += weight
+                        sx += xx * weight
+            return sx / total if total else 0.0
+
+        plain = [Cell("e"), Cell("x", fg=(255, 0, 0))] + [Cell(" ")] * 2
+        combined = [Cell("e\u0301"), Cell("x", fg=(255, 0, 0))] + [Cell(" ")] * 2
+        self.assertAlmostEqual(centroid(plain), centroid(combined), delta=0.6,
+                               msg="组合字符不得改变第 2 格 x 的墨迹重心")
+        v.close()
+
+
 class OverflowView(TerminalView):
     """模拟中文字形越过行盒 1px，专门验证 ±1 行规则。"""
 

@@ -74,7 +74,8 @@ def main(argv=None) -> int:
     cfg = Config.load(cli_overrides={
         "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
                        "reconnect": {"enabled": False}},
-        "display": {"frame_poll_ms": 200, "initial_zoom": 0.9}},
+        "display": {"frame_poll_ms": 200, "initial_zoom": 0.9,
+                    "reduce_motion": True}},
         profiles=[], user_path=os.devnull)
     win = W.ConsoleWindow(cfg, Session(cfg), "p5")
     for timer in (win._probe_timer, win._serial_timer, win._rate_timer):

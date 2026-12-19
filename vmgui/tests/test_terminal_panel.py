@@ -1,0 +1,657 @@
+"""T3：终端面板、窗口集成、命令页取消/超时、快捷键与布局。"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QFrame, QVBoxLayout, QWidget  # noqa: E402
+
+from vmgui.console import harness  # noqa: E402
+from vmgui.console import texts as T  # noqa: E402
+from vmgui.console import terminal_panel as TP  # noqa: E402
+from vmgui.console import window as W  # noqa: E402
+from vmgui.console.terminal_panel import TerminalPanel  # noqa: E402
+from vmgui.tests.test_toolbar_overflow import CASES_REAL, ITEM_NAMES  # noqa: E402
+from vmgui.tests.window_base import FixedWidths, WindowTestBase  # noqa: E402
+from vmgui.term.errors import SessionError  # noqa: E402
+from vmgui.term.session import FakeSession  # noqa: E402
+
+
+class _Cfg:
+    def __init__(self, auto_connect=True, timeout=60):
+        self._values = {"terminal.auto_connect": auto_connect,
+                        "terminal.command_timeout_s": timeout}
+
+    def get(self, path, default=None):
+        return self._values.get(path, default)
+
+
+class FailingSession(FakeSession):
+    def __init__(self, kind="not_running", message="raw detail"):
+        super().__init__()
+        self.kind = kind
+        self.message = message
+
+    def start(self, cols, rows):
+        raise SessionError(self.kind, self.message)
+
+
+def _pump(app, ms=30):
+    deadline = time.time() + ms / 1000.0
+    while time.time() < deadline:
+        app.processEvents()
+        QTest.qWait(5)
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid is None:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259            # STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+class PanelBase(WindowTestBase):
+    """复用 WindowTestBase 的 StrayWindowGuard 与 QApplication。"""
+
+    def setUp(self):
+        super().setUp()
+        self.sessions = []
+
+        def factory():
+            session = FakeSession()
+            self.sessions.append(session)
+            return session
+
+        self.factory = factory
+
+    def make_panel(self, *, cfg=None, pack="p5", show=True, factory=None):
+        panel = TerminalPanel(cfg=cfg or _Cfg(), pack_getter=lambda: pack,
+                              session_factory=factory or self.factory)
+        panel._reachable = lambda: True
+        host = QWidget()
+        host.setObjectName("panelHost")
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(panel)
+        host.resize(700, 300)
+        self._host = host
+        self.guard.allow(host)
+        self.addCleanup(host.close)
+        if show:
+            host.show()
+            QTest.qWait(20)
+        self.addCleanup(panel.shutdown)
+        self.addCleanup(panel.close)
+        return panel
+
+
+class TestPanelStateMachine(PanelBase):
+    def test_no_vm_does_not_connect(self):
+        panel = self.make_panel()
+        self.assertEqual(panel.state, "no_vm")
+        self.assertEqual(panel.status_label.text(), T.STATUS_TERM_NO_VM_STATE)
+        self.assertFalse(panel.banner.isVisible())
+        self.assertTrue(panel.reconnect_btn.isEnabled())
+        with mock.patch.object(harness, "vm_running", return_value=False):
+            panel._begin_connect()
+        self.assertEqual(panel.state, "no_vm")
+        self.assertEqual(self.sessions, [], "虚拟机未运行不得建连")
+
+    def test_auto_connect_on_vm_start_with_backoff(self):
+        panel = self.make_panel()
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+            self.assertTrue(panel._retry_timer.isActive())
+            self.assertEqual(panel.state, "no_vm", "第一次探测要等退避，不立即连")
+            panel._retry_timer.stop()
+            panel._on_retry_timer()
+            _pump(self.app)
+        self.assertEqual(panel.state, "connected")
+        self.assertEqual(len(self.sessions), 1)
+        self.assertTrue(self.sessions[0].started)
+        self.assertEqual(panel.status_label.text(), T.STATUS_TERM_CONNECTED_STATE)
+        self.assertEqual(panel.dot.property("state"), "connected")
+        self.assertFalse(panel.banner.isVisible())
+        self.assertFalse(panel.reconnect_btn.isEnabled())
+
+    def test_state_table_texts_and_buttons(self):
+        panel = self.make_panel()
+        expected = {
+            "no_vm": (T.STATUS_TERM_NO_VM_STATE, False, True),
+            "connecting": (T.STATUS_TERM_CONNECTING_STATE, False, False),
+            "connected": (T.STATUS_TERM_CONNECTED_STATE, False, False),
+            "closed": (T.STATUS_TERM_CLOSED_STATE, True, True),
+            "failed": (T.STATUS_TERM_FAILED_STATE, True, True),
+        }
+        for state, (text, banner, reconnect) in expected.items():
+            with self.subTest(state=state):
+                panel._set_state(state)
+                self.assertEqual(panel.status_label.text(), text)
+                self.assertEqual(panel.dot.property("state"), state)
+                self.assertEqual(panel.banner.isVisible(), banner)
+                self.assertEqual(panel.reconnect_btn.isEnabled(), reconnect)
+
+    def test_backoff_sequence(self):
+        panel = self.make_panel()
+        panel._retry_index = 0
+        got = [panel._next_retry_delay() for _ in range(10)]
+        self.assertEqual(got, [1.0, 2.0, 3.0, 5.0, 10.0, 20.0, 40.0, 80.0,
+                               120.0, 120.0])
+
+    def test_auto_connect_disabled(self):
+        panel = self.make_panel(cfg=_Cfg(auto_connect=False))
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+        self.assertFalse(panel._retry_timer.isActive())
+        self.assertEqual(self.sessions, [])
+
+    def test_hidden_panel_does_not_auto_connect(self):
+        panel = self.make_panel(show=False)
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+        self.assertFalse(panel._retry_timer.isActive())
+        self._host.show()
+        QTest.qWait(20)
+        self.assertTrue(panel._retry_timer.isActive(), "面板可见后才开始自动连接")
+
+    def test_failure_kinds_map_to_copy_and_transient_retry(self):
+        for kind in ("not_running", "timeout", "auth", "host_key", "other"):
+            with self.subTest(kind=kind):
+                def factory(kind=kind):
+                    session = FailingSession(kind, f"raw {kind} detail")
+                    self.sessions.append(session)
+                    return session
+                panel = self.make_panel(factory=factory)
+                with mock.patch.object(harness, "vm_running", return_value=True):
+                    panel.set_vm_running(True)
+                    panel._retry_timer.stop()
+                    panel._on_retry_timer()
+                    _pump(self.app)
+                self.assertEqual(panel.state, "failed")
+                self.assertEqual(panel.failure_kind, kind)
+                self.assertEqual(panel.banner_label.text(),
+                                 T.status_term_failed_body(kind))
+                self.assertEqual(panel.banner_label.toolTip(), f"raw {kind} detail")
+                self.assertTrue(panel.banner.isVisible())
+                self.assertTrue(panel.reconnect_btn.isEnabled())
+                if kind in ("not_running", "timeout"):
+                    self.assertTrue(panel._retry_timer.isActive(),
+                                    "瞬时失败按退避重试")
+                else:
+                    self.assertFalse(panel._retry_timer.isActive(),
+                                     "auth/host_key 等永久失败不刷屏重试")
+
+    def _model_text(self, panel):
+        snapshot = panel.view.model.snapshot()
+        return "".join("".join(getattr(c, "text", "") for c in row)
+                       for row in snapshot)
+
+    def test_closed_banner_keeps_content_and_reconnect_feeds_separator(self):
+        panel = self.make_panel()
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+            panel._retry_timer.stop()
+            panel._on_retry_timer()
+            _pump(self.app)
+        session = self.sessions[0]
+        session.push(b"hello-t3")
+        QTest.qWait(60)
+        self.assertIn("hello-t3", self._model_text(panel))
+        session.simulate_close("eof")
+        _pump(self.app)
+        self.assertEqual(panel.state, "closed")
+        self.assertEqual(panel.status_label.text(), T.STATUS_TERM_CLOSED_STATE)
+        self.assertTrue(panel.banner.isVisible())
+        self.assertIn("连接已断开", panel.banner_label.text())
+        self.assertIn("hello-t3", self._model_text(panel),
+                      "断开后终端内容必须保留可读")
+        # 重新连接：旧会话要清理，成功后喂本地分隔行
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.reconnect()
+            _pump(self.app)
+        self.assertEqual(panel.state, "connected")
+        self.assertEqual(len(self.sessions), 2)
+        self.assertGreaterEqual(session.close_calls, 1, "重连必须清理旧会话")
+        self.assertIn(T.STATUS_TERM_RECONNECTED_LOG, self._model_text(panel))
+
+    def test_reconnect_while_connected_closes_old_session(self):
+        panel = self.make_panel()
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+            panel._retry_timer.stop()
+            panel._on_retry_timer()
+            _pump(self.app)
+            self.assertEqual(panel.state, "connected")
+            old = self.sessions[0]
+            panel.reconnect()
+            _pump(self.app)
+        self.assertEqual(panel.state, "connected")
+        self.assertEqual(len(self.sessions), 2)
+        self.assertGreaterEqual(old.close_calls, 1, "重连必须清理旧会话")
+        self.assertTrue(old.closed)
+
+    def test_enter_reconnects_when_closed(self):
+        panel = self.make_panel()
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+            panel._retry_timer.stop()
+            panel._on_retry_timer()
+            _pump(self.app)
+            self.sessions[0].simulate_close("eof")
+            _pump(self.app)
+            self.assertEqual(panel.state, "closed")
+            QTest.keyClick(panel.view, Qt.Key_Return)
+            _pump(self.app)
+        self.assertEqual(panel.state, "connected")
+        self.assertEqual(len(self.sessions), 2)
+
+    def test_shutdown_is_idempotent_and_closes_session(self):
+        panel = self.make_panel()
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+            panel._retry_timer.stop()
+            panel._on_retry_timer()
+            _pump(self.app)
+        session = self.sessions[0]
+        panel.shutdown()
+        panel.shutdown()
+        self.assertTrue(session.closed)
+        self.assertGreaterEqual(session.close_calls, 1)
+
+
+class TestPanelUi(PanelBase):
+    def test_overflow_collapses_buttons_into_more(self):
+        panel = self.make_panel()
+        self._host.resize(700, 300)
+        self.app.processEvents()
+        panel._update_overflow()
+        self.assertTrue(panel.external_btn.isVisible())
+        self.assertTrue(panel.newwin_btn.isVisible())
+        self.assertFalse(panel.more_btn.isVisible())
+        self._host.resize(400, 300)
+        self.app.processEvents()
+        panel._update_overflow()
+        self.assertFalse(panel.external_btn.isVisible())
+        self.assertFalse(panel.newwin_btn.isVisible())
+        self.assertTrue(panel.more_btn.isVisible())
+        self.assertEqual([a.text() for a in panel.more_menu.actions()],
+                         [T.TB_TERM_EXTERNAL_BTN, T.TB_TERM_NEWWIN_BTN])
+        self.assertIsInstance(panel.banner, QFrame)
+        self.assertIs(panel.banner.parent(), panel)
+
+    def test_new_window_roundtrip_keeps_session(self):
+        panel = self.make_panel()
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+            panel._retry_timer.stop()
+            panel._on_retry_timer()
+            _pump(self.app)
+        session = self.sessions[0]
+        self.guard.reset()
+        dialog = panel.open_new_window()
+        _pump(self.app)
+        self.assertIsInstance(dialog, QDialog)
+        self.assertEqual(dialog.objectName(), "terminalWindow")
+        self.assertEqual(dialog.windowTitle(), T.dlg_term_window_title("p5"))
+        self.assertFalse(dialog.isModal())
+        self.assertIs(panel.view.parent(), dialog)
+        self.assertEqual(self.guard.violations, [], self.guard.report())
+        dialog.close()
+        _pump(self.app)
+        self.assertIs(panel.view.parent(), panel)
+        self.assertIsNone(panel._window)
+        self.assertFalse(session.closed, "关闭新窗口不得断开会话")
+        self.assertEqual(self.guard.violations, [], self.guard.report())
+
+    def test_external_terminal_windows_argv(self):
+        panel = self.make_panel()
+        dpctl = os.path.join(harness.ROOT, "scripts", "dpctl.py")
+        with mock.patch.object(TP.sys, "platform", "win32"), \
+                mock.patch.object(TP.subprocess, "Popen") as popen:
+            self.assertTrue(panel.open_external_terminal())
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv, [sys.executable, dpctl, "shell"])
+        self.assertEqual(popen.call_args.kwargs["creationflags"],
+                         getattr(TP.subprocess, "CREATE_NEW_CONSOLE", 0))
+        self.assertIsInstance(argv, list, "不得拼接 shell 字符串")
+
+    def test_external_terminal_linux_branches(self):
+        panel = self.make_panel()
+        dpctl = os.path.join(harness.ROOT, "scripts", "dpctl.py")
+        cases = (("x-terminal-emulator", ["-e"]), ("gnome-terminal", ["--"]),
+                 ("konsole", ["-e"]), ("xterm", ["-e"]))
+        for name, prefix in cases:
+            with self.subTest(name=name):
+                with mock.patch.object(TP.sys, "platform", "linux"), \
+                        mock.patch.object(TP.shutil, "which",
+                                          lambda candidate, n=name: "/usr/bin/" + n
+                                          if candidate == n else None), \
+                        mock.patch.object(TP.subprocess, "Popen") as popen:
+                    self.assertTrue(panel.open_external_terminal())
+                self.assertEqual(popen.call_args.args[0],
+                                 [name] + prefix + [sys.executable, dpctl, "shell"])
+
+    def test_external_terminal_fallback_copies_command(self):
+        panel = self.make_panel()
+        copied = []
+
+        class FakeClipboard:
+            def setText(self, text):
+                copied.append(text)
+
+        with mock.patch.object(TP.sys, "platform", "linux"), \
+                mock.patch.object(TP.shutil, "which", return_value=None), \
+                mock.patch.object(TP.QApplication, "clipboard",
+                                  return_value=FakeClipboard()):
+            self.assertFalse(panel.open_external_terminal())
+        self.assertEqual(len(copied), 1)
+        self.assertIn("dpctl.py", copied[0])
+        self.assertIn("shell", copied[0])
+        self.assertEqual(panel.hint_label.text(), T.STATUS_TERM_EXTERNAL_FAILED_LOG)
+        self.assertTrue(panel.hint_label.isVisible())
+
+    def test_1000_connect_disconnect_cycles_no_leak(self):
+        panel = self.make_panel()
+        panel.resize(700, 300)
+        panel.show()
+        _pump(self.app)
+        before = {id(w) for w in QApplication.allWidgets()}
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+            panel._retry_timer.stop()
+            for _ in range(1000):
+                panel.reconnect()
+                self.app.processEvents()
+                if self.sessions:
+                    self.sessions[-1].simulate_close("eof")
+                    self.app.processEvents()
+        _pump(self.app)
+        new_widgets = [w for w in QApplication.allWidgets() if id(w) not in before]
+        grown = len(new_widgets)
+        self.assertLessEqual(grown, 20, f"1000 次连接/断开后控件增长 {grown}")
+        orphans = [w for w in new_widgets
+                   if w.isWindow() and w.parent() is None and not w.isVisible()]
+        self.assertEqual(orphans, [],
+                         f"残留无父窗口：{[type(w).__name__ for w in orphans]}")
+        self.assertEqual(self.guard.violations, [], self.guard.report())
+
+
+class TestWindowIntegration(WindowTestBase):
+    def _window(self, width=1000, height=700, **kwargs):
+        kwargs.setdefault("apply_decision", False)
+        return self.make_window(width=width, height=height,
+                                width_source=FixedWidths(), **kwargs)
+
+    def test_toolbar_action_placement_and_always_visible(self):
+        for width in CASES_REAL:
+            win = self._window(width=width, height=700)
+            self.assertEqual(win.act_terminal.text(), T.TB_TERMINAL_BTN)
+            self.assertTrue(win.act_terminal.isCheckable())
+            self.assertEqual(win.act_terminal.shortcut().toString(), "Ctrl+`")
+            self.assertEqual(win.act_terminal.toolTip(), T.TIP_TERMINAL_TIP)
+            order = [n for n in win._tb_order if n in ITEM_NAMES]
+            self.assertLess(order.index("act_terminal"), order.index("act_drawer"))
+            self.assertIn("act_terminal", W.ALWAYS_VISIBLE)
+            win._update_overflow()
+            present = set(win.toolbar.actions())
+            self.assertIn(win.act_terminal, present,
+                          f"{width} px 下终端动作必须始终可见")
+            win.close()
+
+    def test_toggle_panel_layout_and_focus(self):
+        win = self._window(width=1000, height=700)
+        self.assertFalse(win.terminal_panel.isVisible())
+        size_before = win.size()
+        win.shell_in.setFocus()
+        self.app.processEvents()
+        win.act_terminal.trigger()
+        self.app.processEvents()
+        self.assertTrue(win.terminal_panel.isVisible())
+        self.assertEqual(win.terminal_panel.height(), 240)
+        self.assertGreaterEqual(win.stack.height(), 160)
+        self.assertEqual(win.size(), size_before, "展开面板不得改变窗口尺寸")
+        self.assertIs(QApplication.focusWidget(), win.terminal_panel.view)
+        win.act_terminal.trigger()
+        self.app.processEvents()
+        self.assertFalse(win.terminal_panel.isVisible())
+        self.assertIs(QApplication.focusWidget(), win.shell_in,
+                      "收起后焦点回到展开前的控件")
+        self.assertEqual(win.size(), size_before)
+
+    def test_minimum_window_height_still_usable(self):
+        win = self._window(width=900, height=420)
+        win.resize(900, 420)
+        self.app.processEvents()
+        win.act_terminal.trigger()
+        self.app.processEvents()
+        self.assertGreaterEqual(win.terminal_panel.height(), 120)
+        self.assertGreaterEqual(win.stack.height(), 160)
+        self.assertEqual(win.height(), 420)
+
+    def test_panel_does_not_change_user_height_lock(self):
+        win = self._window(width=1000, height=640)
+        win._height_locked = True
+        win._user_sized = True
+        win.resize(1000, 640)
+        self.app.processEvents()
+        win.act_terminal.trigger()
+        self.app.processEvents()
+        self.assertEqual(win.height(), 640)
+        win.act_terminal.trigger()
+        self.app.processEvents()
+        self.assertEqual(win.height(), 640)
+
+    def test_bwrap_page_ignores_terminal_toggle(self):
+        win = self._window()
+        win.act_terminal.trigger()
+        self.app.processEvents()
+        self.assertTrue(win.terminal_panel.isVisible())
+        win._bwrap_view = object()          # 只要有视图在前即可
+        win.act_terminal.trigger()          # QAction 已被切到未勾选
+        self.app.processEvents()
+        self.assertTrue(win.terminal_panel.isVisible(), "bwrap 页不得收起/展开面板")
+        self.assertTrue(win.act_terminal.isChecked(), "勾选状态要恢复")
+        QTest.keyClick(win, Qt.Key_QuoteLeft, Qt.ControlModifier)
+        self.app.processEvents()
+        self.assertTrue(win.terminal_panel.isVisible())
+        win._bwrap_view = None
+
+    def test_ctrl_backtick_collapses_while_terminal_focused(self):
+        win = self._window()
+        win.act_terminal.trigger()
+        self.app.processEvents()
+        view = win.terminal_panel.view
+        view.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(view, Qt.Key_QuoteLeft, Qt.ControlModifier)
+        self.app.processEvents()
+        self.assertFalse(win.terminal_panel.isVisible(),
+                         "Ctrl+` 在终端聚焦时必须仍能收起面板")
+
+    def test_ctrl_c_still_goes_to_terminal(self):
+        win = self._window()
+        session = FakeSession()
+        win.terminal_panel._session_factory = lambda: session
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            win.terminal_panel._reachable = lambda: True
+            win.act_terminal.trigger()
+            self.app.processEvents()
+            win.terminal_panel.set_vm_running(True)
+            win.terminal_panel._retry_timer.stop()
+            win.terminal_panel._on_retry_timer()
+            _pump(self.app)
+        self.assertEqual(win.terminal_panel.state, "connected")
+        view = win.terminal_panel.view
+        view.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(view, Qt.Key_C, Qt.ControlModifier)
+        self.assertIn(b"\x03", session.writes)
+
+    def test_f11_passes_through_terminal_to_window(self):
+        win = self._window()
+        win.act_terminal.trigger()
+        self.app.processEvents()
+        view = win.terminal_panel.view
+        view.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(view, Qt.Key_F11)
+        self.app.processEvents()
+        self.assertTrue(win.isFullScreen(), "F11 必须从终端放行到窗口切全屏")
+
+    def test_main_window_close_closes_terminal_window(self):
+        win = self._window()
+        win.act_terminal.trigger()
+        self.app.processEvents()
+        dialog = win.terminal_panel.open_new_window()
+        self.app.processEvents()
+        win.close()
+        self.app.processEvents()
+        self.assertIsNone(win.terminal_panel._window)
+        self.assertIs(win.terminal_panel.view.parent(), win.terminal_panel)
+
+
+class TestCommandCancel(WindowTestBase):
+    def _window(self, timeout=60):
+        win = self.make_window(width=1000, height=700,
+                               width_source=FixedWidths(), apply_decision=False)
+        win.cfg.set("terminal.command_timeout_s", timeout)
+        win.tabs.setCurrentIndex(2)
+        self.app.processEvents()
+        return win
+
+    def _wait_until(self, predicate, seconds=5.0):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            self.app.processEvents()
+            if predicate():
+                return True
+            QTest.qWait(20)
+        return False
+
+    def test_cancel_kills_whole_process_tree_within_3s(self):
+        win = self._window()
+        folder = tempfile.mkdtemp(prefix="t3-cancel-")
+        pid_file = os.path.join(folder, "child.pid")
+        code = (
+            "import subprocess, sys, time; "
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+            f"open({pid_file!r}, 'w').write(str(p.pid)); "
+            "time.sleep(30)"
+        )
+        job_holder = []
+
+        def fake_start(args, timeout=300, argv=None):
+            job = harness.DpctlJob(argv=[sys.executable, "-c", code],
+                                   timeout=timeout).start()
+            job_holder.append(job)
+            return job
+
+        with mock.patch.object(harness, "start_dpctl", side_effect=fake_start):
+            win.shell_in.setText("sleep 30")
+            win.shell_btn.click()
+            self.assertTrue(self._wait_until(lambda: os.path.exists(pid_file), 5))
+            child_pid = int(open(pid_file, encoding="utf-8").read().strip())
+            job = job_holder[0]
+            self.assertTrue(_pid_alive(job.pid))
+            self.assertTrue(_pid_alive(child_pid))
+            self.assertEqual(win.shell_btn.text(), T.CMD_SHELL_CANCEL_BTN)
+            win.shell_btn.click()                    # 取消
+            gone = self._wait_until(
+                lambda: not _pid_alive(job.pid) and not _pid_alive(child_pid), 3)
+            self.assertTrue(gone, "取消后 3 秒内父子进程都必须消失")
+            self.assertTrue(self._wait_until(lambda: win.shell_in.isEnabled(), 3))
+            self.assertEqual(win.shell_btn.text(), T.CMD_SHELL_RUN_BTN)
+            self.assertIs(QApplication.focusWidget(), win.shell_in)
+
+    def test_timeout_shows_text_and_restores_input(self):
+        win = self._window(timeout=1)
+
+        def fake_start(args, timeout=300, argv=None):
+            return harness.DpctlJob(
+                argv=[sys.executable, "-c", "import time; time.sleep(30)"],
+                timeout=1).start()
+
+        with mock.patch.object(harness, "start_dpctl", side_effect=fake_start):
+            win.shell_in.setText("sleep 30")
+            win.shell_btn.click()
+            self.assertTrue(self._wait_until(lambda: win.shell_in.isEnabled(), 6))
+        self.assertIn(T.cmd_shell_timeout_log(1), win.cmdlog.toPlainText())
+        self.assertEqual(win.shell_btn.text(), T.CMD_SHELL_RUN_BTN)
+        self.assertIs(QApplication.focusWidget(), win.shell_in)
+
+    def test_cancel_then_run_again(self):
+        win = self._window()
+        calls = []
+
+        def fake_start(args, timeout=300, argv=None):
+            calls.append(args)
+            if len(calls) == 1:
+                code = "import time; time.sleep(30)"
+            else:
+                code = "print('ok-again')"
+            return harness.DpctlJob(argv=[sys.executable, "-c", code],
+                                    timeout=timeout).start()
+
+        with mock.patch.object(harness, "start_dpctl", side_effect=fake_start):
+            win.shell_in.setText("first")
+            win.shell_btn.click()
+            QTest.qWait(100)
+            win.shell_btn.click()                    # 取消
+            self.assertTrue(self._wait_until(lambda: win.shell_in.isEnabled(), 3))
+            win.shell_in.setText("second")
+            win.shell_btn.click()
+            self.assertTrue(self._wait_until(lambda: win.shell_in.isEnabled(), 5))
+        self.assertIn("ok-again", win.cmdlog.toPlainText())
+        self.assertEqual(len(calls), 2)
+
+    def test_window_close_cancels_running_command(self):
+        win = self._window()
+        job_holder = []
+
+        def fake_start(args, timeout=300, argv=None):
+            job = harness.DpctlJob(
+                argv=[sys.executable, "-c", "import time; time.sleep(30)"],
+                timeout=timeout).start()
+            job_holder.append(job)
+            return job
+
+        with mock.patch.object(harness, "start_dpctl", side_effect=fake_start):
+            win.shell_in.setText("sleep 30")
+            win.shell_btn.click()
+            self.assertTrue(self._wait_until(lambda: job_holder, 2))
+            job = job_holder[0]
+            self.assertTrue(_pid_alive(job.pid))
+            win.close()
+            gone = self._wait_until(lambda: not _pid_alive(job.pid), 3)
+            self.assertTrue(gone, "关窗必须取消运行中的命令")
+            self.assertTrue(job.canceled.is_set())
+
+
+if __name__ == "__main__":
+    unittest.main()

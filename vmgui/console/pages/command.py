@@ -67,6 +67,14 @@ class CommandMixin:
         self.shell_in.setToolTip(T.TIP_SHELL_INPUT_TIP)
         self.shell_in.setClearButtonEnabled(True)
         self.shell_in.returnPressed.connect(self._shell_submit)
+        self.shell_btn = QPushButton(T.CMD_SHELL_RUN_BTN)
+        self.shell_btn.setObjectName("shellRunBtn")
+        self.shell_btn.clicked.connect(self._shell_btn_clicked)
+        shell_row = QHBoxLayout()
+        shell_row.setContentsMargins(0, 0, 0, 0)
+        shell_row.setSpacing(4)
+        shell_row.addWidget(self.shell_in, 1)
+        shell_row.addWidget(self.shell_btn, 0)
 
         # 警告的出口（Q49）：**只在 `disk-full` 在响时出现**，平时整行不占位。
         # 它不删东西、也不自己跑 —— 只把命令填进下面那格，回车由人按（只读、可逆）。
@@ -90,7 +98,7 @@ class CommandMixin:
 
         v.addWidget(self.cmdlog, 1)
         v.addLayout(row)
-        v.addWidget(self.shell_in, 0)
+        v.addLayout(shell_row, 0)
         return box
 
     def _shell_submit(self) -> None:
@@ -103,17 +111,38 @@ class CommandMixin:
         self.shell_in.clear()
         self._shell_busy = True
         self.shell_in.setEnabled(False)
+        self.shell_btn.setText(T.CMD_SHELL_CANCEL_BTN)
+        self.shell_btn.setEnabled(True)
         self._log_append(f"$ {cmd}")
-        threading.Thread(target=self._shell_worker, args=(cmd,), daemon=True).start()
+        timeout = int(self.cfg.get("terminal.command_timeout_s", 60) or 60)
+        job = harness.start_dpctl(["sh", "-c", cmd], timeout=timeout)
+        self._shell_job = job
+        threading.Thread(target=self._shell_worker, args=(cmd, job),
+                         daemon=True).start()
 
-    def _shell_worker(self, cmd: str) -> None:
-        rc, out = harness.run_dpctl(["sh", "-c", cmd], timeout=60)
+    def _shell_btn_clicked(self) -> None:
+        if self._shell_busy:
+            job = getattr(self, "_shell_job", None)
+            if job is not None:
+                job.cancel()
+            return
+        self._shell_submit()
+
+    def _shell_worker(self, cmd: str, job=None) -> None:
+        if job is None:
+            rc, out = harness.run_dpctl(["sh", "-c", cmd], timeout=60)
+        else:
+            rc, out = job.wait()
         self.bridge.shell.emit(cmd, rc, out)
 
     def _on_shell(self, cmd: str, rc: int, out: str) -> None:
         self._shell_busy = False
+        self._shell_job = None
         self.shell_in.setEnabled(True)
         self.shell_in.setFocus()
+        if hasattr(self, "shell_btn"):
+            self.shell_btn.setText(T.CMD_SHELL_RUN_BTN)
+            self.shell_btn.setEnabled(True)
         self._log_append((out.rstrip() or T.CMD_NO_OUTPUT_LOG) + f"\n[rc={rc}]")
         self._kick_probe()                    # 命令会改机器状态 → 立刻重采一轮
 

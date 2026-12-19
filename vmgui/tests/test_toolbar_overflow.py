@@ -29,9 +29,10 @@ from vmgui.tests.window_base import (REAL_TOOLBAR_WIDTHS,  # noqa: E402
 # 工具条里的“可命名项”按视觉顺序排列（分隔线与右侧读数不在表里）。
 ITEM_NAMES = ("btn_pack", "btn_start", "act_fast", "act_fast_save",
               "btn_stop", "act_restart", "act_escape", "home", "vol_down",
-              "vol_up", "act_shot", "chk_pause", "btn_zoom", "act_drawer")
+              "vol_up", "act_shot", "chk_pause", "btn_zoom", "act_terminal",
+              "act_drawer")
 
-ALWAYS = ("btn_pack", "btn_start", "btn_stop", "act_drawer")
+ALWAYS = ("btn_pack", "btn_start", "btn_stop", "act_terminal", "act_drawer")
 
 TEXTS = {
     "btn_pack": "固件包 p5",
@@ -47,6 +48,7 @@ TEXTS = {
     "act_shot": "截图",
     "chk_pause": "暂停画面",
     "btn_zoom": "缩放",
+    "act_terminal": "终端",
     "act_drawer": "右侧栏",
 }
 
@@ -70,7 +72,7 @@ CASES_WIDE = {
     900: {"act_escape", "home", "vol_down", "vol_up", "btn_zoom",
           "act_shot", "chk_pause"},
     1024: {"act_escape", "home", "vol_down", "vol_up"},
-    1280: set(),
+    1280: {"act_escape", "home", "vol_down", "vol_up"},
     1920: set(),
 }
 

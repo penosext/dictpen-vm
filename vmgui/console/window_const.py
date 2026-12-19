@@ -55,8 +55,9 @@ BRANCH_DISK_CORE = "core"
 LOG_FRAME_SIZE_MISMATCH = "尺寸 %dx%d 与我们的 %dx%d 差得超过 %d px → 视为用户接管"
 FRESH_CONFIRM_CHOICES = (T.DLG_FRESH_CONFIRM_BTN, T.DLG_CANCEL_BTN)
 FRESH_ABORT_CHOICES = (T.DLG_FRESH_SKIP_BACKUP_BTN, T.DLG_CANCEL_BTN)
-RESERVED_TERMINAL_SHORTCUTS = ("Ctrl+B", "Ctrl+`")
+RESERVED_TERMINAL_SHORTCUTS = ("Ctrl+B", "Ctrl+`", "F11")
 TOGGLE_SIDEBAR_SHORTCUT = "Ctrl+B"
+TERMINAL_SHORTCUT = "Ctrl+`"
 TOOLTIPS = {T.TB_START_BTN: T.TIP_START_TIP,
             T.TB_STOP_BTN: T.TIP_STOP_TIP,
             T.TB_RESTART_BTN: T.TIP_RESTART_TIP,
@@ -65,6 +66,7 @@ TOOLTIPS = {T.TB_START_BTN: T.TIP_START_TIP,
             T.TB_BACK_BTN: T.TIP_BACK_TIP,
             T.TB_PAUSE_LABEL: T.TIP_PAUSE_TIP,
             T.TB_SCAN_BTN: T.TIP_SCAN_TIP,
+            T.TB_TERMINAL_BTN: T.TIP_TERMINAL_TIP,
             T.TB_SIDEBAR_KEY_BTN: T.TIP_SIDEBAR_TIP}
 WINDOW_MIN_WIDTH = 900
 WINDOW_MIN_HEIGHT = 420
@@ -73,7 +75,7 @@ DIALOG_MIN_WIDTH = 480
 OVERFLOW_GROUPS = (("act_escape", "home", "vol_down", "vol_up"),
                    ("btn_zoom", "act_shot", "chk_pause"),
                    ("act_fast", "act_fast_save", "act_restart"))
-ALWAYS_VISIBLE = ("btn_pack", "btn_start", "btn_stop", "act_drawer")
+ALWAYS_VISIBLE = ("btn_pack", "btn_start", "btn_stop", "act_terminal", "act_drawer")
 SHELL_PLACEHOLDER = T.CMD_SHELL_PLACEHOLDER
 SHELL_INPUT_PLACEHOLDER = T.CMD_SHELL_INPUT_PLACEHOLDER
 FILE_DEFAULT_DIR = "/userdata"

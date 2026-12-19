@@ -65,6 +65,7 @@ DEFAULTS: dict[str, Any] = {
     "audio": {"enabled": False},
     "clipboard": {"enabled": False},
     "usb": {"redirection": False},
+    "terminal": {"auto_connect": True, "command_timeout_s": 60},
     "logging": {"level": "info", "file": ""},
 }
 
@@ -114,6 +115,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "audio.enabled": {"type": bool, "label": "音频"},
     "clipboard.enabled": {"type": bool, "label": "剪贴板"},
     "usb.redirection": {"type": bool, "label": "USB 重定向"},
+    "terminal.auto_connect": {"type": bool, "label": "虚拟机启动后自动连接终端"},
+    "terminal.command_timeout_s": {"type": int, "min": 1, "label": "命令超时（秒）"},
     "logging.level": {"type": str, "choices": ["debug", "info", "warning", "error"],
                       "label": "日志级别"},
     "logging.file": {"type": str, "label": "日志文件"},

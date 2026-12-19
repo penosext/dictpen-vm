@@ -24,6 +24,7 @@ def ratio(fg: str, bg: str) -> float:
 REQUIRED = (
     "text_faint", "text_disabled", "danger_text", "danger_border",
     "success", "focus", "border_control", "selection_bg", "selection_text",
+    "term_cursor", "term_selection",
 )
 
 # D2：只写 color 不写 background 的规则必须在这里显式声明背景。
@@ -154,6 +155,14 @@ class TestThemeContrast(unittest.TestCase):
                 if got < 3.0:
                     bad.append(f"{selector}: border {token} on {bg} = {got:.2f}")
         self.assertEqual(bad, [], "\n".join(bad))
+
+    def test_terminal_tokens(self):
+        """T3 1.2：光标对 bg_sunken ≥3:1；选区上的文字 ≥4.5:1。"""
+        t = theme.TOKENS
+        cursor = ratio(t["term_cursor"], t["bg_sunken"])
+        selected = ratio(t["text"], t["term_selection"])
+        self.assertGreaterEqual(cursor, 3.0, f"term_cursor on bg_sunken = {cursor:.2f}")
+        self.assertGreaterEqual(selected, 4.5, f"text on term_selection = {selected:.2f}")
 
 
 if __name__ == "__main__":

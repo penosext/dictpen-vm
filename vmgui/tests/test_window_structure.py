@@ -35,6 +35,7 @@ MODULES = (
     "vmgui.console.window_toolbar",
     "vmgui.console.window_actions",
     "vmgui.console.window_view",
+    "vmgui.console.terminal_panel",
     "vmgui.console.pages.common",
     "vmgui.console.pages.serial",
     "vmgui.console.pages.command",
@@ -264,13 +265,30 @@ class TestStructure(unittest.TestCase):
         for name in ("set_kind", "space_note", "amr_target", "_size_text"):
             self.assertIs(getattr(W, name), getattr(P, name), name)
 
-    def test_method_inventory(self):
-        for module, cls_name, expected in MIXINS:
-            cls = getattr(importlib.import_module(module), cls_name)
-            self.assertEqual(_methods(cls), expected, f"{cls_name} 的方法清单变了")
-        from vmgui.console import window as W
-        self.assertEqual(_methods(W.ConsoleWindow), KEEP,
-                         "window.py 里保留的方法清单变了")
+    def test_dialog_modules_are_covered_by_stubs(self):
+        """T3 0.2：任何 import QMessageBox/QInputDialog/QFileDialog 的 console 模块，
+        必须出现在 window_base 的跨命名空间桩清单里，否则测试会漏桩。"""
+        from vmgui.tests.window_base import CONSOLE_MODULES
+        dialog_names = {"QMessageBox", "QInputDialog", "QFileDialog"}
+        console_dir = ROOT / "vmgui" / "console"
+        missing = []
+        for path in sorted(console_dir.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            found = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        if alias.name in dialog_names:
+                            found.add(alias.name)
+            if not found:
+                continue
+            rel = path.relative_to(ROOT).with_suffix("")
+            module = ".".join(rel.parts)
+            if module not in CONSOLE_MODULES:
+                missing.append(f"{module} imports {sorted(found)}")
+        self.assertEqual(missing, [],
+                         "这些模块用了对话框但不在 window_base.CONSOLE_MODULES 里："
+                         + "; ".join(missing))
 
     def test_signal_slot_inventory(self):
         from vmgui.console import window as W

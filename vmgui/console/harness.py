@@ -479,6 +479,90 @@ def _kill_tree(pid: int) -> None:
         pass
 
 
+class DpctlJob:
+    """T3 4.1：可取消的 dpctl 运行器句柄（pid / cancel() / wait() 结果）。
+
+    与 `run_dpctl` 并存：`run_dpctl` 保持原样给其它调用者；需要中途取消的
+    调用（命令页）用这里。取消只结束**自己启动的 pid 的整棵进程树**。
+    """
+
+    def __init__(self, args=None, timeout: int = 300, argv=None) -> None:
+        self.args = list(args or [])
+        self.timeout = int(timeout)
+        self._argv = list(argv) if argv is not None else _argv(self.args)
+        self._proc = None
+        self._lock = threading.Lock()
+        self.canceled = threading.Event()
+        self.timed_out = False
+        self._result = None
+        self._done = threading.Event()
+
+    @property
+    def pid(self):
+        with self._lock:
+            return self._proc.pid if self._proc is not None else None
+
+    @property
+    def result(self):
+        return self._result
+
+    def start(self) -> "DpctlJob":
+        kw = {}
+        if os.name == "nt":
+            kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            kw["start_new_session"] = True
+        p = subprocess.Popen(self._argv, cwd=ROOT, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+        with self._lock:
+            self._proc = p
+        return self
+
+    def cancel(self) -> None:
+        self.canceled.set()
+        with self._lock:
+            p = self._proc
+        if p is not None and p.poll() is None:
+            _kill_tree(p.pid)
+
+    def wait(self, timeout=None) -> tuple[int, str]:
+        if self._result is not None:
+            return self._result
+        if self._proc is None:
+            self.start()
+        p = self._proc
+        limit = self.timeout if timeout is None else timeout
+        try:
+            data, _ = p.communicate(timeout=limit)
+            rc, out = p.returncode, (data or b"").decode("utf-8", "replace")
+        except subprocess.TimeoutExpired:
+            self.timed_out = True
+            _kill_tree(p.pid)
+            data, _ = p.communicate()
+            rc = 124
+            out = (data or b"").decode("utf-8", "replace")
+            if out and not out.endswith("\n"):
+                out += "\n"
+            out += T.cmd_shell_timeout_log(self.timeout)
+        except OSError as exc:
+            rc, out = 1, T.status_launch_failed(exc)
+        if self.canceled.is_set():
+            rc = 130
+        self._result = (rc, out)
+        self._done.set()
+        try:
+            with open(os.path.join(VM, "console-dpctl.log"), "ab") as fh:
+                fh.write(("\n$ dpctl " + " ".join(self.args) + "\n" + out).encode())
+        except OSError:
+            pass
+        return rc, out
+
+
+def start_dpctl(args: list, timeout: int = 300, argv=None) -> DpctlJob:
+    """启动一条可取消的 dpctl 命令，返回句柄（pid / cancel / wait）。"""
+    return DpctlJob(args, timeout=timeout, argv=argv).start()
+
+
 class GuestJob:
     """一条可中断的 dpctl 命令。
 

@@ -57,9 +57,11 @@ class TestFocusRing(Base):
 
 class TestShortcuts(Base):
     def test_reserved_shortcuts(self):
-        self.assertEqual(W.RESERVED_TERMINAL_SHORTCUTS, ("Ctrl+B", "Ctrl+`"))
+        self.assertEqual(W.RESERVED_TERMINAL_SHORTCUTS,
+                         ("Ctrl+B", "Ctrl+`", "F11"))
         win = self._window()
         self.assertEqual(win.act_drawer.shortcut().toString(), "Ctrl+B")
+        self.assertEqual(win.act_terminal.shortcut().toString(), "Ctrl+`")
 
     def test_tab_in_line_edit_moves_focus_not_drawer(self):
         win = self._window()

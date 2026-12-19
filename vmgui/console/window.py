@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFile
                                QSlider,
                                QListWidgetItem,
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-                               QPushButton, QSizePolicy, QStackedWidget, QStatusBar,
+                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QStatusBar,
                                QToolBar, QToolButton, QVBoxLayout, QWidget,
                                QWidgetAction, QFrame, QScrollArea, QGridLayout)
 from ..backends.base import BUTTON_LEFT, BUTTON_RIGHT, crop_rect
@@ -38,6 +38,7 @@ from . import theme
 from .bwrap_view import BwrapView
 from .split_button import SplitToolButton
 from .tabs import ScrollableTabs
+from .terminal_panel import TerminalPanel
 from bwrap_launch import DIRECT_INIT_PACKS
 
 from .window_bwrap import BwrapMixin
@@ -106,6 +107,7 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
         self._prev_holder_pid: Optional[int] = None
         self._probe_busy = False                          # 上一轮探针没回来就不起新的
         self._shell_busy = False                          # 窗口内 shell 同时只跑一条
+        self._shell_job = None                            # T3：当前命令句柄（可取消）
         self._file_busy_flag = False                      # 「文件」页同时只跑一个取/放/装
         self._bt_busy = False                             # 「蓝牙」页同时只跑一条命令
         self._snd_job = None                              # 「声音」页当前命令（可中断）
@@ -119,6 +121,9 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
         self._readonly = False
         self._bwrap_view = None
         self._close_after_bwrap = False
+        self._terminal_open = False
+        self._terminal_height = 240
+        self._terminal_prev_focus = None
         # 画面是"字盒居中"的（x7 的 960×266 塞进 960×541 的画布，上下各一大条黑边）。
         # 画布上任何一点都会被 `screen_to_guest` **钳到画面边缘**再发出去 —— 于是点黑边等于
         # 在画面最上/最下一行上点了一下，人看到的就是"点在画面外，客机却动了，还动错地方"。
@@ -212,6 +217,7 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
         self.canvas.setMinimumHeight(160)     # U4a.1 B2：画布可缩，但不许缩到看不见
         self.empty = _EmptyPane()
         self.stack = QStackedWidget()
+        self.stack.setMinimumHeight(160)
         self.stack.addWidget(self.canvas)
         self.stack.addWidget(self.empty)
 
@@ -221,11 +227,24 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
         self.drawer.setMaximumWidth(420)
         self._drawer_open = True
 
+        # T3 3.1：左列改成垂直 QSplitter（上画布、下终端面板）；右列侧栏保持整高。
+        self.left_split = QSplitter(Qt.Vertical, self)
+        self.left_split.setObjectName("leftSplit")
+        self.left_split.setChildrenCollapsible(False)
+        self.terminal_panel = TerminalPanel(
+            self.left_split, cfg=self.cfg, pack_getter=lambda: self.pack)
+        self.terminal_panel.setVisible(False)
+        self.left_split.addWidget(self.stack)
+        self.left_split.addWidget(self.terminal_panel)
+        self.left_split.setStretchFactor(0, 1)
+        self.left_split.setStretchFactor(1, 0)
+        self.left_split.splitterMoved.connect(self._on_splitter_moved)
+
         central = QWidget()
         lay = QHBoxLayout(central)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        lay.addWidget(self.stack, 1)
+        lay.addWidget(self.left_split, 1)
         lay.addWidget(self.drawer, 0)
         self.pages = QStackedWidget()
         self.pages.addWidget(central)
@@ -324,6 +343,60 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
         self.drawer.setVisible(self._drawer_open)
         self.act_drawer.setText(T.TB_SIDEBAR_BTN if self._drawer_open else T.TB_SIDEBAR_CLOSED_LABEL)
 
+    # ---- T3：底部终端面板 --------------------------------------------- #
+    def _toggle_terminal(self, on: bool) -> None:
+        """工具条「终端」与 Ctrl+`。bwrap 页在前时不生效、也不报错。"""
+        if self._bwrap_view:
+            self.act_terminal.setChecked(self._terminal_open)
+            return
+        self._set_terminal_open(bool(on))
+
+    def _set_terminal_open(self, open_: bool) -> None:
+        if open_ == self._terminal_open:
+            self.act_terminal.setChecked(self._terminal_open)
+            return
+        if open_:
+            self._terminal_prev_focus = QApplication.focusWidget()
+            self.terminal_panel.refresh_pack()
+            self.terminal_panel.setVisible(True)
+            self._terminal_open = True
+            self.act_terminal.setChecked(True)
+            self._apply_terminal_height()
+            self.terminal_panel.set_vm_running(self._current_vm_running())
+            self.terminal_panel.focus_view()
+        else:
+            self._remember_terminal_height()
+            self.terminal_panel.setVisible(False)
+            self._terminal_open = False
+            self.act_terminal.setChecked(False)
+            prev = self._terminal_prev_focus
+            self._terminal_prev_focus = None
+            if prev is not None and prev.isVisible() and prev.isEnabled():
+                prev.setFocus(Qt.OtherFocusReason)
+
+    def _current_vm_running(self) -> bool:
+        dec = self._decision
+        if dec is None:
+            return False
+        return dec.view not in (R.VIEW_VM_DOWN, R.VIEW_NO_PACK)
+
+    def _apply_terminal_height(self) -> None:
+        total = self.left_split.height()
+        if total <= 0:
+            total = max(1, self.height())
+        max_panel = max(120, total - 160)
+        cap = max(120, int(self.height() * 0.7))
+        height = max(120, min(self._terminal_height, max_panel, cap))
+        self.left_split.setSizes([max(160, total - height), height])
+
+    def _remember_terminal_height(self) -> None:
+        if self.terminal_panel.height() >= 120:
+            self._terminal_height = self.terminal_panel.height()
+
+    def _on_splitter_moved(self, *_args) -> None:
+        if self._terminal_open:
+            self._remember_terminal_height()
+
     def _kick_probe(self) -> None:
         """起一轮探针。**上一轮没回来就不起新的**。
 
@@ -389,6 +462,8 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
             self.stack.setCurrentWidget(self.empty)
         self.act_start.setEnabled(self._can_start(dec))
         running = dec.view not in (R.VIEW_VM_DOWN, R.VIEW_NO_PACK)
+        if hasattr(self, "terminal_panel"):
+            self.terminal_panel.set_vm_running(running)
         if hasattr(self, "btn_start"):
             set_kind(self.btn_start, "secondary" if running else "primary")
         st_fast = harness.fast_status(self.pack)
@@ -659,6 +734,11 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
             self._bwrap_view.stop()
             event.ignore()
             return
+        job = getattr(self, "_shell_job", None)
+        if job is not None:
+            job.cancel()
+        if hasattr(self, "terminal_panel"):
+            self.terminal_panel.shutdown()
         self.session.stop()
         harness.release_console_pid()
         super().closeEvent(event)
