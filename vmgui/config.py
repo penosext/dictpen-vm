@@ -331,10 +331,12 @@ class Config:
             self.data = deep_merge(self.data, self.runtime_layer)
             _record_sources(self.runtime_layer, "runtime", self.sources)
         crop_warning = self._normalize_crop()
+        terminal_warnings = self._normalize_terminal()
         self.warnings = [w for w in self.warnings if not w.startswith("校验")]
         self.warnings += self._validate()
         if crop_warning:
             self.warnings.append(crop_warning)
+        self.warnings += terminal_warnings
 
     def _normalize_crop(self):
         """G1 A4：非法裁剪声明告警并回退默认（不裁剪），不抛异常。"""
@@ -352,6 +354,35 @@ class Config:
         self.data["display"]["crop"] = copy.deepcopy(
             DEFAULTS["display"]["crop"])
         return "校验 display.crop: 声明非法（x/y 需 ≥0，w/h 需 >0）；已回退为不裁剪"
+
+    def _normalize_terminal(self) -> list[str]:
+        """T3.1 3.3：terminal.* 非法值告警并回退默认，不抛异常。
+
+        布尔与整数严格区分：`auto_connect=1`、`command_timeout_s=True` 都算非法
+        （Python 里 bool 是 int 的子类，必须显式排除）。
+        """
+        out: list[str] = []
+        term = self.data.get("terminal")
+        defaults = DEFAULTS["terminal"]
+        if not isinstance(term, dict):
+            self.data["terminal"] = copy.deepcopy(defaults)
+            return ["校验 terminal: 声明非法（期望表）；已回退为默认"]
+        auto = term.get("auto_connect")
+        if not isinstance(auto, bool):
+            term["auto_connect"] = defaults["auto_connect"]
+            out.append(
+                f"校验 terminal.auto_connect: 期望 bool，实际 "
+                f"{type(auto).__name__}（{auto!r}）；已回退为默认 "
+                f"{defaults['auto_connect']}")
+        timeout = term.get("command_timeout_s")
+        if (not isinstance(timeout, int) or isinstance(timeout, bool)
+                or timeout < 1):
+            term["command_timeout_s"] = defaults["command_timeout_s"]
+            out.append(
+                f"校验 terminal.command_timeout_s: 期望 ≥1 的整数，实际 "
+                f"{type(timeout).__name__}（{timeout!r}）；已回退为默认 "
+                f"{defaults['command_timeout_s']}")
+        return out
 
     # ---- 读取 ---------------------------------------------------------- #
     def get(self, dotted: str, default: Any = None) -> Any:

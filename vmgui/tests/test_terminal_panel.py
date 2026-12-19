@@ -2,18 +2,21 @@
 from __future__ import annotations
 
 import os
+import socket
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QFrame, QVBoxLayout, QWidget  # noqa: E402
 
+from vmgui.config import Config, SCHEMA  # noqa: E402
 from vmgui.console import harness  # noqa: E402
 from vmgui.console import texts as T  # noqa: E402
 from vmgui.console import terminal_panel as TP  # noqa: E402
@@ -44,11 +47,48 @@ class FailingSession(FakeSession):
         raise SessionError(self.kind, self.message)
 
 
-def _pump(app, ms=30):
+class SlowAsyncSession(FakeSession):
+    """3.6：start_async 的回调在后台线程延迟到达（用来撞窗口销毁）。"""
+
+    def __init__(self, delay=0.15, on_ready=None, on_error=None):
+        super().__init__()
+        self.delay = delay
+        self.threads = []
+        self._on_ready = on_ready
+        self._on_error = on_error
+
+    def start_async(self, cols, rows, on_ready=None, on_error=None):
+        def run():
+            time.sleep(self.delay)
+            if on_ready is not None:
+                on_ready()
+            time.sleep(0.05)
+            if on_error is not None:
+                on_error(SessionError("timeout", "late error"))
+
+        thread = threading.Thread(target=run, name="slow-async-session", daemon=True)
+        self.threads.append(thread)
+        thread.start()
+        return thread
+
+
+def _pump(app, ms=60):
     deadline = time.time() + ms / 1000.0
     while time.time() < deadline:
         app.processEvents()
         QTest.qWait(5)
+
+
+def _wait_until(app, predicate, ms=3000):
+    """等后台探测线程 + 排队信号把状态推到期望值。"""
+    deadline = time.time() + ms / 1000.0
+    while time.time() < deadline:
+        app.processEvents()
+        if predicate():
+            return True
+        QTest.qWait(2)
+    app.processEvents()
+    return predicate()
 
 
 def _pid_alive(pid: int) -> bool:
@@ -90,10 +130,12 @@ class PanelBase(WindowTestBase):
 
         self.factory = factory
 
-    def make_panel(self, *, cfg=None, pack="p5", show=True, factory=None):
+    def make_panel(self, *, cfg=None, pack="p5", show=True, factory=None,
+                   reachable=True):
         panel = TerminalPanel(cfg=cfg or _Cfg(), pack_getter=lambda: pack,
                               session_factory=factory or self.factory)
-        panel._reachable = lambda: True
+        if reachable:
+            panel._reachable = lambda: True
         host = QWidget()
         host.setObjectName("panelHost")
         lay = QVBoxLayout(host)
@@ -131,7 +173,8 @@ class TestPanelStateMachine(PanelBase):
             self.assertEqual(panel.state, "no_vm", "第一次探测要等退避，不立即连")
             panel._retry_timer.stop()
             panel._on_retry_timer()
-            _pump(self.app)
+            self.assertTrue(_wait_until(self.app,
+                                        lambda: panel.state == "connected"))
         self.assertEqual(panel.state, "connected")
         self.assertEqual(len(self.sessions), 1)
         self.assertTrue(self.sessions[0].started)
@@ -192,7 +235,8 @@ class TestPanelStateMachine(PanelBase):
                     panel.set_vm_running(True)
                     panel._retry_timer.stop()
                     panel._on_retry_timer()
-                    _pump(self.app)
+                    self.assertTrue(_wait_until(
+                        self.app, lambda: panel.state == "failed"))
                 self.assertEqual(panel.state, "failed")
                 self.assertEqual(panel.failure_kind, kind)
                 self.assertEqual(panel.banner_label.text(),
@@ -218,13 +262,14 @@ class TestPanelStateMachine(PanelBase):
             panel.set_vm_running(True)
             panel._retry_timer.stop()
             panel._on_retry_timer()
-            _pump(self.app)
+            self.assertTrue(_wait_until(self.app,
+                                        lambda: panel.state == "connected"))
         session = self.sessions[0]
         session.push(b"hello-t3")
         QTest.qWait(60)
         self.assertIn("hello-t3", self._model_text(panel))
         session.simulate_close("eof")
-        _pump(self.app)
+        self.assertTrue(_wait_until(self.app, lambda: panel.state == "closed"))
         self.assertEqual(panel.state, "closed")
         self.assertEqual(panel.status_label.text(), T.STATUS_TERM_CLOSED_STATE)
         self.assertTrue(panel.banner.isVisible())
@@ -234,7 +279,8 @@ class TestPanelStateMachine(PanelBase):
         # 重新连接：旧会话要清理，成功后喂本地分隔行
         with mock.patch.object(harness, "vm_running", return_value=True):
             panel.reconnect()
-            _pump(self.app)
+            self.assertTrue(_wait_until(self.app,
+                                        lambda: panel.state == "connected"))
         self.assertEqual(panel.state, "connected")
         self.assertEqual(len(self.sessions), 2)
         self.assertGreaterEqual(session.close_calls, 1, "重连必须清理旧会话")
@@ -246,11 +292,13 @@ class TestPanelStateMachine(PanelBase):
             panel.set_vm_running(True)
             panel._retry_timer.stop()
             panel._on_retry_timer()
-            _pump(self.app)
+            self.assertTrue(_wait_until(self.app,
+                                        lambda: panel.state == "connected"))
             self.assertEqual(panel.state, "connected")
             old = self.sessions[0]
             panel.reconnect()
-            _pump(self.app)
+            self.assertTrue(_wait_until(self.app,
+                                        lambda: panel.state == "connected"))
         self.assertEqual(panel.state, "connected")
         self.assertEqual(len(self.sessions), 2)
         self.assertGreaterEqual(old.close_calls, 1, "重连必须清理旧会话")
@@ -262,12 +310,15 @@ class TestPanelStateMachine(PanelBase):
             panel.set_vm_running(True)
             panel._retry_timer.stop()
             panel._on_retry_timer()
-            _pump(self.app)
+            self.assertTrue(_wait_until(self.app,
+                                        lambda: panel.state == "connected"))
             self.sessions[0].simulate_close("eof")
-            _pump(self.app)
+            self.assertTrue(_wait_until(self.app,
+                                        lambda: panel.state == "closed"))
             self.assertEqual(panel.state, "closed")
             QTest.keyClick(panel.view, Qt.Key_Return)
-            _pump(self.app)
+            self.assertTrue(_wait_until(self.app,
+                                        lambda: panel.state == "connected"))
         self.assertEqual(panel.state, "connected")
         self.assertEqual(len(self.sessions), 2)
 
@@ -277,12 +328,217 @@ class TestPanelStateMachine(PanelBase):
             panel.set_vm_running(True)
             panel._retry_timer.stop()
             panel._on_retry_timer()
-            _pump(self.app)
+            self.assertTrue(_wait_until(self.app,
+                                        lambda: panel.state == "connected"))
         session = self.sessions[0]
         panel.shutdown()
         panel.shutdown()
         self.assertTrue(session.closed)
         self.assertGreaterEqual(session.close_calls, 1)
+
+
+class TestReachabilityNonBlocking(PanelBase):
+    """3.1：_reachable 阻塞探测必须离开 GUI 线程。"""
+
+    def _silent_listener(self):
+        """接受连接但什么都不发的本地监听 socket（模拟 hostfwd 已开、sshd 未起）。"""
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        srv.settimeout(0.2)
+        port = srv.getsockname()[1]
+        accepted = []
+        stop = threading.Event()
+
+        def accept_loop():
+            while not stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    continue
+                accepted.append(conn)
+
+        threading.Thread(target=accept_loop, name="silent-listener",
+                         daemon=True).start()
+
+        def cleanup():
+            stop.set()
+            try:
+                srv.close()
+            except OSError:
+                pass
+            for conn in accepted:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+        self.addCleanup(cleanup)
+        return port
+
+    def _hung_listener(self):
+        """backlog 占满且不 accept 的监听 socket：新 connect 会一直挂到超时。"""
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(0)
+        port = srv.getsockname()[1]
+        fillers = []
+        for _ in range(8):
+            conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            conn.settimeout(0.1)
+            try:
+                conn.connect(("127.0.0.1", port))
+                fillers.append(conn)
+            except OSError:
+                conn.close()
+                break
+
+        def cleanup():
+            for conn in fillers:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+            try:
+                srv.close()
+            except OSError:
+                pass
+
+        self.addCleanup(cleanup)
+        return port
+
+    def test_begin_connect_does_not_block_gui_thread(self):
+        port = self._hung_listener()
+        panel = self.make_panel(reachable=False)
+        with mock.patch.object(harness, "vm_running", return_value=True), \
+                mock.patch.object(TP, "default_ssh_params",
+                                  return_value={"port": port, "keys": []}):
+            t0 = time.perf_counter()
+            panel._begin_connect()
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertLess(elapsed_ms, 50.0,
+                            f"GUI 线程被 _begin_connect 阻塞 {elapsed_ms:.1f} ms")
+            self.assertEqual(panel.state, "connecting")
+            self.assertTrue(_wait_until(self.app,
+                                        lambda: panel.state == "failed", 3000),
+                            "不响应的 SSH 端口应在探测超时后判失败")
+        self.assertEqual(panel.failure_kind, "not_running")
+        self.assertEqual(self.sessions[0].started, False,
+                         "banner 未就绪不得启动会话")
+
+    def test_reachable_requires_ssh_banner(self):
+        panel = self.make_panel(reachable=False)
+        silent_port = self._silent_listener()
+        with mock.patch.object(TP, "default_ssh_params",
+                               return_value={"port": silent_port, "keys": []}):
+            self.assertFalse(panel._reachable(),
+                             "只 accept 不发 banner 不算就绪")
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+
+        def serve():
+            try:
+                conn, _ = srv.accept()
+                conn.sendall(b"SSH-2.0-OpenSSH_9.0\r\n")
+                time.sleep(0.2)
+                conn.close()
+            except OSError:
+                pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(srv.close)
+        with mock.patch.object(TP, "default_ssh_params",
+                               return_value={"port": port, "keys": []}):
+            self.assertTrue(panel._reachable(), "读到 SSH- banner 才算就绪")
+
+
+class TestDpctlJobCancel(unittest.TestCase):
+    """3.2：cancel() 只在进程仍在运行时才 taskkill。"""
+
+    def test_cancel_finished_job_does_not_call_kill_tree(self):
+        job = harness.DpctlJob(
+            argv=[sys.executable, "-c", "print('done')"]).start()
+        rc, out = job.wait(timeout=15)
+        self.assertEqual(rc, 0)
+        self.assertIn("done", out)
+        self.assertIsNotNone(job._proc.poll(), "进程应已退出")
+        with mock.patch.object(harness, "_kill_tree") as kill:
+            job.cancel()
+        kill.assert_not_called()
+        self.assertTrue(job.canceled.is_set())
+
+    def test_cancel_not_started_job_does_not_call_kill_tree(self):
+        job = harness.DpctlJob(argv=[sys.executable, "-c", "pass"])
+        with mock.patch.object(harness, "_kill_tree") as kill:
+            job.cancel()
+        kill.assert_not_called()
+
+    def test_cancel_running_job_kills_its_own_tree(self):
+        job = harness.DpctlJob(
+            argv=[sys.executable, "-c", "import time; time.sleep(30)"]).start()
+        try:
+            self.assertIsNone(job._proc.poll())
+            with mock.patch.object(harness, "_kill_tree") as kill:
+                job.cancel()
+            kill.assert_called_once_with(job.pid)
+        finally:
+            job._proc.kill()
+            job._proc.wait(timeout=10)
+
+
+class TestTerminalConfig(unittest.TestCase):
+    """3.3：terminal.auto_connect / terminal.command_timeout_s 的 schema 与回退。"""
+
+    def _cfg(self):
+        return Config.load(profiles=[], user_path=os.devnull)
+
+    def test_defaults_and_schema(self):
+        cfg = self._cfg()
+        self.assertIs(cfg.get("terminal.auto_connect"), True)
+        self.assertEqual(cfg.get("terminal.command_timeout_s"), 60)
+        self.assertEqual(cfg.warnings, [])
+        self.assertEqual(SCHEMA["terminal.auto_connect"]["type"], bool)
+        self.assertEqual(SCHEMA["terminal.command_timeout_s"]["type"], int)
+        self.assertEqual(SCHEMA["terminal.command_timeout_s"]["min"], 1)
+
+    def test_invalid_auto_connect_falls_back_with_warning(self):
+        for bad in (0, 1, "yes", "false", "", None, [], {}):
+            with self.subTest(bad=bad):
+                cfg = self._cfg()
+                cfg.set("terminal.auto_connect", bad)
+                self.assertIs(cfg.get("terminal.auto_connect"), True)
+                hits = [w for w in cfg.warnings if "terminal.auto_connect" in w]
+                self.assertEqual(len(hits), 1, cfg.warnings)
+                self.assertIn("回退为默认", hits[0])
+
+    def test_invalid_command_timeout_falls_back_with_warning(self):
+        for bad in (-5, 0, True, False, "60", 1.5, None, []):
+            with self.subTest(bad=bad):
+                cfg = self._cfg()
+                cfg.set("terminal.command_timeout_s", bad)
+                self.assertEqual(cfg.get("terminal.command_timeout_s"), 60)
+                hits = [w for w in cfg.warnings
+                        if "terminal.command_timeout_s" in w]
+                self.assertEqual(len(hits), 1, cfg.warnings)
+                self.assertIn("回退为默认", hits[0])
+
+    def test_valid_values_retained_without_warning(self):
+        cfg = self._cfg()
+        cfg.set("terminal.auto_connect", False)
+        cfg.set("terminal.command_timeout_s", 5)
+        self.assertIs(cfg.get("terminal.auto_connect"), False)
+        self.assertEqual(cfg.get("terminal.command_timeout_s"), 5)
+        self.assertEqual(cfg.warnings, [])
+
+    def test_warning_not_duplicated_across_rebuilds(self):
+        cfg = self._cfg()
+        cfg.set("terminal.command_timeout_s", -1)
+        cfg.set("display.rotation", 45)
+        hits = [w for w in cfg.warnings if "terminal.command_timeout_s" in w]
+        self.assertEqual(len(hits), 1, cfg.warnings)
 
 
 class TestPanelUi(PanelBase):
@@ -311,7 +567,8 @@ class TestPanelUi(PanelBase):
             panel.set_vm_running(True)
             panel._retry_timer.stop()
             panel._on_retry_timer()
-            _pump(self.app)
+            self.assertTrue(_wait_until(self.app,
+                                        lambda: panel.state == "connected"))
         session = self.sessions[0]
         self.guard.reset()
         dialog = panel.open_new_window()
@@ -385,12 +642,14 @@ class TestPanelUi(PanelBase):
         with mock.patch.object(harness, "vm_running", return_value=True):
             panel.set_vm_running(True)
             panel._retry_timer.stop()
-            for _ in range(1000):
+            for i in range(1000):
                 panel.reconnect()
-                self.app.processEvents()
-                if self.sessions:
-                    self.sessions[-1].simulate_close("eof")
-                    self.app.processEvents()
+                self.assertTrue(
+                    _wait_until(self.app, lambda: panel.state == "connected",
+                                2000),
+                    f"第 {i + 1} 次重连未连上")
+                self.sessions[-1].simulate_close("eof")
+                _wait_until(self.app, lambda: panel.state == "closed", 2000)
         _pump(self.app)
         new_widgets = [w for w in QApplication.allWidgets() if id(w) not in before]
         grown = len(new_widgets)
@@ -505,7 +764,8 @@ class TestWindowIntegration(WindowTestBase):
             win.terminal_panel.set_vm_running(True)
             win.terminal_panel._retry_timer.stop()
             win.terminal_panel._on_retry_timer()
-            _pump(self.app)
+            self.assertTrue(_wait_until(
+                self.app, lambda: win.terminal_panel.state == "connected"))
         self.assertEqual(win.terminal_panel.state, "connected")
         view = win.terminal_panel.view
         view.setFocus()
@@ -523,6 +783,112 @@ class TestWindowIntegration(WindowTestBase):
         QTest.keyClick(view, Qt.Key_F11)
         self.app.processEvents()
         self.assertTrue(win.isFullScreen(), "F11 必须从终端放行到窗口切全屏")
+
+    def test_f12_collapses_while_terminal_focused(self):
+        win = self._window()
+        win.act_terminal.trigger()
+        self.app.processEvents()
+        view = win.terminal_panel.view
+        view.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(view, Qt.Key_F12)
+        self.app.processEvents()
+        self.assertFalse(win.terminal_panel.isVisible(),
+                         "F12 在终端聚焦时必须仍能收起面板")
+
+    def test_ctrl_backtick_when_vm_stopped_shows_no_vm_without_connecting(self):
+        win = self._window(running=False)
+        panel = win.terminal_panel
+        calls = []
+
+        def factory():
+            calls.append("factory")
+            return FakeSession()
+
+        panel._session_factory = factory
+        panel._reachable = lambda: calls.append("reachable") or True
+        self.guard.reset()
+        win.shell_in.setFocus()
+        self.app.processEvents()
+        with mock.patch.object(harness, "vm_running", return_value=False):
+            QTest.keyClick(win.shell_in, Qt.Key_QuoteLeft, Qt.ControlModifier)
+            self.app.processEvents()
+            QTest.qWait(120)
+            self.assertTrue(panel.isVisible(), "Ctrl+` 应展开面板")
+            self.assertEqual(panel.state, "no_vm")
+            self.assertEqual(panel.status_label.text(),
+                             T.STATUS_TERM_NO_VM_STATE)
+            self.assertEqual(calls, [], "虚拟机停止时不得尝试建连")
+            self.assertFalse(panel._retry_timer.isActive())
+            self.assertFalse(panel.banner.isVisible())
+            self.assertIsNone(QApplication.activeModalWidget(), "不得弹窗")
+            self.assertEqual(self.guard.violations, [], self.guard.report())
+
+    def test_close_shuts_panel_before_session_and_no_thread_callbacks_after(self):
+        errors = []
+        old_hook = threading.excepthook
+        threading.excepthook = lambda args: errors.append(args)
+        try:
+            win = self._window(running=True)
+            panel = win.terminal_panel
+            created = []
+
+            def factory():
+                session = SlowAsyncSession()
+                created.append(session)
+                return session
+
+            panel._session_factory = factory
+            panel._reachable = lambda: True
+            with mock.patch.object(harness, "vm_running", return_value=True):
+                win.act_terminal.trigger()
+                self.app.processEvents()
+                panel._retry_timer.stop()
+                panel._on_retry_timer()
+                self.assertTrue(_wait_until(
+                    self.app, lambda: panel.state == "connected"))
+            self.assertEqual(len(created), 1)
+
+            events = []
+            orig_shutdown = panel.shutdown
+            orig_stop = win.session.stop
+
+            def shutdown():
+                events.append("panel.shutdown")
+                orig_shutdown()
+
+            def stop():
+                events.append("session.stop")
+                orig_stop()
+
+            panel.shutdown = shutdown
+            win.session.stop = stop
+            win.close()
+            self.app.processEvents()
+            self.assertEqual(events, ["panel.shutdown", "session.stop"],
+                             "closeEvent 必须先收摊面板再关会话")
+
+            # 主动销毁窗口（make_window 注册的 close/deleteLater 清理会撞已删对象，
+            # 这里先把它们摘掉）。
+            self._cleanups = [c for c in self._cleanups
+                              if getattr(c[0], "__self__", None) is not win]
+            win.deleteLater()
+            QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            self.app.processEvents()
+            import shiboken6
+            self.assertFalse(shiboken6.isValid(win), "窗口应已销毁")
+            # 后台线程的迟到回调（on_ready/on_error）应全部被吞掉
+            deadline = time.time() + 0.6
+            while time.time() < deadline:
+                self.app.processEvents()
+                QTest.qWait(20)
+            for session in created:
+                for thread in session.threads:
+                    thread.join(timeout=2.0)
+            self.assertEqual(errors, [],
+                             f"窗口销毁后出现线程异常：{errors}")
+        finally:
+            threading.excepthook = old_hook
 
     def test_main_window_close_closes_terminal_window(self):
         win = self._window()

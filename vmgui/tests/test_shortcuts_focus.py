@@ -58,10 +58,21 @@ class TestFocusRing(Base):
 class TestShortcuts(Base):
     def test_reserved_shortcuts(self):
         self.assertEqual(W.RESERVED_TERMINAL_SHORTCUTS,
-                         ("Ctrl+B", "Ctrl+`", "F11"))
+                         ("Ctrl+B", "Ctrl+`", "F11", "F12"))
         win = self._window()
         self.assertEqual(win.act_drawer.shortcut().toString(), "Ctrl+B")
         self.assertEqual(win.act_terminal.shortcut().toString(), "Ctrl+`")
+        self.assertEqual([s.toString() for s in win.act_terminal.shortcuts()],
+                         ["Ctrl+`", "F12"])
+
+    def test_f12_toggles_terminal_panel(self):
+        win = self._window()
+        QTest.keyClick(win, Qt.Key_F12)
+        QTest.qWait(30)
+        self.assertTrue(win.terminal_panel.isVisible(), "F12 展开终端面板")
+        QTest.keyClick(win, Qt.Key_F12)
+        QTest.qWait(30)
+        self.assertFalse(win.terminal_panel.isVisible(), "F12 收起终端面板")
 
     def test_tab_in_line_edit_moves_focus_not_drawer(self):
         win = self._window()

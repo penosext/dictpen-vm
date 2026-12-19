@@ -62,6 +62,10 @@ class TestNewRules(unittest.TestCase):
     def test_literal_backtick(self):
         self.assertIn("字面反引号", self.rule("正文", "packs/ 是反引号 `packs/`"))
         self.assertNotIn("字面反引号", self.rule("tooltip", "显示或隐藏终端面板（Ctrl+`）"))
+        self.assertNotIn("字面反引号", self.rule("tooltip", "显示或隐藏终端面板（Ctrl+` 或 F12）"))
+        self.assertIn("字面反引号", self.rule("正文", "fooCtrl+`"))
+        self.assertIn("字面反引号", self.rule("正文", "Ctrl+` 之后还有一个 `"))
+        self.assertIn("字面反引号", self.rule("正文", "开头 `Ctrl+`"))
 
     def test_markdown_bold(self):
         self.assertIn("markdown 语法", self.rule("正文", "**下次起机才生效**"))

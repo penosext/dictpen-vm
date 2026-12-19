@@ -33,6 +33,7 @@ from .window_const import RESERVED_TERMINAL_SHORTCUTS
 # 退避：先 1、2、3、5 秒，之后每次翻倍，封顶 120 秒。
 RETRY_DELAYS = (1.0, 2.0, 3.0, 5.0)
 RETRY_MAX_S = 120.0
+REACH_TIMEOUT = 0.5
 TRANSIENT_KINDS = ("not_running", "timeout")
 OVERFLOW_WIDTH = 560
 
@@ -61,6 +62,7 @@ class TerminalPanel(QWidget):
     _connected = Signal(int)
     _failed = Signal(int, str, str)
     _closed_sig = Signal(int, str)
+    _probe_done = Signal(int, bool, str, str)
 
     def __init__(self, parent=None, *, cfg=None, pack_getter=None,
                  session_factory=None) -> None:
@@ -92,6 +94,7 @@ class TerminalPanel(QWidget):
         self._connected.connect(self._on_connected_gui, Qt.QueuedConnection)
         self._failed.connect(self._on_failed_gui, Qt.QueuedConnection)
         self._closed_sig.connect(self._on_closed_gui, Qt.QueuedConnection)
+        self._probe_done.connect(self._on_probe_done_gui, Qt.QueuedConnection)
 
         self._build_ui()
         self._apply_state()
@@ -237,11 +240,18 @@ class TerminalPanel(QWidget):
         return SshPtySession(params["port"], params["keys"])
 
     def _reachable(self) -> bool:
-        """只探测 SSH 端口（127.0.0.1:2222）；不碰 QMP 端口。"""
+        """探测 SSH 是否真的就绪（只连 127.0.0.1:2222，不碰 QMP 端口）。
+
+        只做 TCP connect 不够：QEMU 的 hostfwd 在客机 sshd 起来之前就会接受连接，
+        所以这里再读 SSH 协议 banner（0.5 秒超时）；调用方保证在后台线程执行。
+        """
         try:
             port = int(default_ssh_params()["port"])
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                return True
+            with socket.create_connection(("127.0.0.1", port),
+                                          timeout=REACH_TIMEOUT) as sock:
+                sock.settimeout(REACH_TIMEOUT)
+                banner = sock.recv(64)
+            return banner.startswith(b"SSH-")
         except OSError:
             return False
 
@@ -320,33 +330,62 @@ class TerminalPanel(QWidget):
             return
         self._session = session
         self.view.attach_session(session)
-        if hasattr(session, "start_async"):
-            threading.Thread(target=self._connect_worker, args=(gen, session),
-                             name="term-panel-connect", daemon=True).start()
-        else:
-            # 测试替身（FakeSession）没有 start_async：同步跑，避免测试等线程。
-            self._connect_worker(gen, session)
+        # 3.1：SSH 可达性探测可能阻塞（最长 REACH_TIMEOUT），一律放后台线程；
+        # 结果经排队信号 _probe_done 回 GUI 线程再决定建连或失败。
+        threading.Thread(target=self._probe_worker, args=(gen,),
+                         name="term-panel-probe", daemon=True).start()
 
-    def _connect_worker(self, gen: int, session) -> None:
+    @staticmethod
+    def _safe_emit(signal, *args) -> None:
+        """后台线程迟到回调时面板可能已随窗口销毁：吞掉 RuntimeError，别让
+        异常逃进 threading.excepthook。"""
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            pass
+
+    def _probe_worker(self, gen: int) -> None:
         try:
             if not harness.vm_running():
                 raise SessionError("not_running", "虚拟机未运行")
             if not self._reachable():
-                raise SessionError("not_running", "SSH 端口不可达")
+                raise SessionError("not_running", "SSH 端口未就绪")
         except SessionError as exc:
-            self._failed.emit(gen, exc.kind, str(exc))
+            self._safe_emit(self._probe_done, gen, False, exc.kind, str(exc))
             return
         except Exception as exc:
-            self._failed.emit(gen, "other", str(exc))
+            self._safe_emit(self._probe_done, gen, False, "other", str(exc))
+            return
+        self._safe_emit(self._probe_done, gen, True, "", "")
+
+    def _on_probe_done_gui(self, gen: int, ok: bool, kind: str,
+                           message: str) -> None:
+        if gen != self._gen or self._shutting_down:
+            return
+        if not ok:
+            self._on_failed_gui(gen, kind, message)
+            return
+        session = self._session
+        if session is None:
             return
 
         def on_ready() -> None:
-            self._connected.emit(gen)
+            try:
+                if self._shutting_down or gen != self._gen:
+                    return
+                self._connected.emit(gen)
+            except RuntimeError:
+                return
 
         def on_error(exc: BaseException) -> None:
-            kind = exc.kind if isinstance(exc, SessionError) else "other"
-            message = exc.message if isinstance(exc, SessionError) else str(exc)
-            self._failed.emit(gen, kind, message)
+            try:
+                if self._shutting_down or gen != self._gen:
+                    return
+                error_kind = exc.kind if isinstance(exc, SessionError) else "other"
+                error_msg = exc.message if isinstance(exc, SessionError) else str(exc)
+                self._failed.emit(gen, error_kind, error_msg)
+            except RuntimeError:
+                return
 
         try:
             if hasattr(session, "start_async"):

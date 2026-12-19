@@ -131,7 +131,8 @@ class ToolbarMixin:
         self.act_terminal = self._tb_action(T.TB_TERMINAL_BTN, self._toggle_terminal,
                                             checkable=True)
         self.act_terminal.setToolTip(T.TIP_TERMINAL_TIP)
-        self.act_terminal.setShortcut(QKeySequence(TERMINAL_SHORTCUT))
+        self.act_terminal.setShortcuts([QKeySequence(TERMINAL_SHORTCUT),
+                                        QKeySequence("F12")])
         self.act_terminal.setChecked(False)
         put("act_terminal", self.act_terminal)
         self.act_drawer = self._tb_action(T.TB_SIDEBAR_BTN, self._toggle_drawer,

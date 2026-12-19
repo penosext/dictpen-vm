@@ -1173,7 +1173,7 @@ def err_fresh_warning_body(location):
 
 TB_TERMINAL_BTN = '终端'
 
-TIP_TERMINAL_TIP = '显示或隐藏终端面板（Ctrl+`）'
+TIP_TERMINAL_TIP = '显示或隐藏终端面板（Ctrl+` 或 F12）'
 
 TB_TERM_RECONNECT_BTN = '重新连接'
 

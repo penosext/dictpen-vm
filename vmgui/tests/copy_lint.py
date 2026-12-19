@@ -32,7 +32,7 @@ FORBIDDEN = [
     ("禁用术语 侧栏(Tab)", re.compile(r"侧栏（Tab）")),
     ("口语化", re.compile(r"(?:吧|呢|啊|嘛|啦|哦|呀)(?=[。！？!?]|$)|一下|就说|看一眼|拔插头|搞|弄|你")),
     ("双重否定", re.compile(r"(不得不|不能不|不是不|不会不|没有不)")),
-    ("字面反引号", re.compile(r"(?<!Ctrl\+)`")),
+    ("字面反引号", re.compile(r"(?<!Ctrl\+)`|(?<=[A-Za-z0-9_\u4e00-\u9fff])Ctrl\+`")),
     ("markdown 语法", re.compile(r"\*\*")),
     ("定义式写法", re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+\s*=\s*[\u4e00-\u9fff]")),
     ("口语动词", re.compile(
