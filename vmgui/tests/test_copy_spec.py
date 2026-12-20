@@ -50,6 +50,10 @@ ENV = {
     "y": 107,
     "core_count": 626,
     "app_count": 5,
+    "port": 2222,
+    "pid": 1234,
+    "program": "python.exe",
+    "port_label": "SSH",
 }
 
 

@@ -1175,6 +1175,8 @@ TB_TERMINAL_BTN = '终端'
 
 TIP_TERMINAL_TIP = '显示或隐藏终端面板（Ctrl+` 或 F12）'
 
+TIP_TERM_PORT_OWNER_UNKNOWN_TIP = '无法确认端口归属'
+
 TB_TERM_RECONNECT_BTN = '重新连接'
 
 TB_TERM_EXTERNAL_BTN = '在外部终端打开'
@@ -1223,5 +1225,24 @@ def status_term_failed_body(kind):
         'timeout': '连接超时。虚拟机可能仍在启动，稍后重新连接。',
         'auth': 'SSH 私钥认证失败。确认 tools/ssh 下的密钥与客机一致后重新连接。',
         'host_key': 'SSH 主机密钥不兼容。重建虚拟机或换用兼容密钥后重新连接。',
+        'port_conflict': 'SSH 端口被其他进程占用。先停止该进程，或改用其他端口。',
         'other': '连接失败。可重新连接，或查看详情。',
     }.get(kind, '连接失败。可重新连接，或查看详情。')
+
+
+def status_term_port_conflict(port, pid, program):
+    """终端面板端口冲突：port 为端口，pid 与 program 为占用者。"""
+    return (f'SSH 端口 {port} 被其他进程占用（pid {pid}，{program}）。'
+            f'本固件包的虚拟机无法使用它；先停止该进程，或改用其他端口。')
+
+
+def status_start_port_conflict(port_label, port, pid, program):
+    """启动前预检冲突：port_label 为端口类别，port/pid/program 为占用者。"""
+    return (f'启动前检查失败：{port_label} 端口 {port} 被其他进程占用'
+            f'（pid {pid}，{program}）。先停止该进程，或改用其他端口。')
+
+
+def status_start_own_vm_running(port_label, port, pid):
+    """启动前预检：port_label 为端口类别，port 为端口，pid 为占用者。"""
+    return (f'启动前检查：{port_label} 端口 {port} 正被本项目的虚拟机占用'
+            f'（pid {pid}）。请使用「关机」或「立即断电」，然后再启动。')

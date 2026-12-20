@@ -3195,6 +3195,13 @@ class TestScanLaunchOption(unittest.TestCase):
         saved_run = harness.run_dpctl
         harness.run_dpctl = lambda args, timeout=600: (self.calls.append(list(args)) or (0, ""))
         self.addCleanup(setattr, harness, "run_dpctl", saved_run)
+        # T3.2：启动前预检读端口属主；这里测的是参数拼装，不依赖本机端口状态。
+        saved_owner = harness.port_owner
+        saved_own = harness.own_qemu_pid
+        harness.port_owner = lambda port: []
+        harness.own_qemu_pid = lambda: None
+        self.addCleanup(setattr, harness, "port_owner", saved_owner)
+        self.addCleanup(setattr, harness, "own_qemu_pid", saved_own)
 
     def test_flag_defaults_on_and_round_trips(self):
         self.assertTrue(self.h.scan_enabled())

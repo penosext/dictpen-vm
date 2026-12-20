@@ -11,9 +11,12 @@
 """
 from __future__ import annotations
 
+import csv
 import importlib.util
+import locale
 import math
 import os
+import re
 import shutil
 import signal
 import struct
@@ -23,9 +26,13 @@ import threading
 import time
 import tomllib
 import wave
+from dataclasses import dataclass
 from typing import Optional
 
+from ..core import logging as vlog
 from . import texts as T
+
+log = vlog.get("console")
 
 
 def _load_dpctl():
@@ -225,6 +232,384 @@ def ports() -> dict:
         ("ssh", DPCTL.SSH_PORT), ("adb", DPCTL.ADB_HOST_PORT),
         ("serial", DPCTL.SERIAL_PORT), ("bt", DPCTL.BT_PORT),
         ("qmp", DPCTL.QMP_PORT))}
+
+
+# --------------------------------------------------------------------------- #
+# T3.2：端口属主（只看监听表，不连端口）与启动前预检
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class PortOwner:
+    pid: int
+    path: Optional[str] = None
+
+    @property
+    def program(self) -> str:
+        if self.path:
+            return os.path.basename(self.path.replace("\\", "/"))
+        return "未知程序"
+
+
+def _decode_text(raw: bytes) -> str:
+    if not raw:
+        return ""
+    encs = ["utf-8"]
+    try:
+        encs.append(locale.getpreferredencoding(False) or "")
+    except Exception:
+        pass
+    for enc in encs:
+        if not enc:
+            continue
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", "replace")
+
+
+def _is_netstat_header(line: str) -> bool:
+    low = line.lower()
+    if low.startswith("active connections") or line.startswith("活动连接"):
+        return True
+    for needle in ("local address", "foreign address", "本地地址", "外部地址"):
+        if needle in low or needle in line:
+            return True
+    return line.startswith("协议") or low.startswith("proto")
+
+
+def _split_ep(ep: str):
+    if not ep or ":" not in ep:
+        return None, None
+    if ep.startswith("["):
+        idx = ep.rfind("]:")
+        if idx < 0:
+            return None, None
+        return ep[:idx + 1], ep[idx + 2:]
+    host, _, port = ep.rpartition(":")
+    return host, port
+
+
+def _win_endpoint_is_listen(local: str, foreign: str, port: int) -> bool:
+    lh, lp = _split_ep(local)
+    fh, fp = _split_ep(foreign)
+    if lh not in ("127.0.0.1", "0.0.0.0", "[::]"):
+        return False
+    if lp != str(port):
+        return False
+    if fh not in ("0.0.0.0", "[::]"):
+        return False
+    return fp == "0"
+
+
+def parse_netstat(text: str, port: int):
+    """解析 Windows `netstat -ano -p tcp` 输出。
+
+    语言无关：只看本地/外部地址与 pid，不依赖 "LISTENING" 字样。
+    返回 pid 列表；[] = 无监听者；None = 无法判断（乱码/格式不认识）。
+    """
+    if text is None:
+        return None
+    lines = [ln.strip() for ln in str(text).splitlines() if ln.strip()]
+    if not lines:
+        return []
+    pids = []
+    for line in lines:
+        if line.upper().startswith("TCP"):
+            parts = line.split()
+            if len(parts) < 4:
+                return None
+            local, foreign = parts[1], parts[2]
+            try:
+                pid = int(parts[-1])
+            except ValueError:
+                return None
+            if _win_endpoint_is_listen(local, foreign, port):
+                pids.append(pid)
+            continue
+        if _is_netstat_header(line):
+            continue
+        return None
+    return sorted(set(pids))
+
+
+def _ss_endpoint_is_listen(local: str, peer: str, port: int) -> bool:
+    lh, lp = _split_ep(local)
+    ph, pp = _split_ep(peer)
+    if lh not in ("127.0.0.1", "0.0.0.0", "[::]", "::", "*"):
+        return False
+    if lp != str(port):
+        return False
+    if ph not in ("0.0.0.0", "[::]", "::", "*"):
+        return False
+    return pp in ("*", "0")
+
+
+def parse_ss(text: str, port: int):
+    """解析 Linux `ss -ltnp` 输出；返回 pid 列表 / [] / None。"""
+    if text is None:
+        return None
+    lines = [ln.strip() for ln in str(text).splitlines() if ln.strip()]
+    if not lines:
+        return []
+    pids = []
+    saw_data = False
+    for line in lines:
+        low = line.lower()
+        if (low.startswith("state") or low.startswith("netid")
+                or "local address:port" in low or "recv-q" in low):
+            continue
+        parts = line.split()
+        if len(parts) < 4:
+            return None
+        local, peer = parts[3], parts[4] if len(parts) > 4 else ""
+        if _split_ep(local)[0] is None or _split_ep(peer)[0] is None:
+            return None
+        saw_data = True
+        if not _ss_endpoint_is_listen(local, peer, port):
+            continue
+        matches = re.findall(r"pid=(\d+)", line)
+        if not matches:
+            return None                     # 有监听者但拿不到属主
+        pids.extend(int(x) for x in matches)
+    if not saw_data and lines:
+        return []
+    return sorted(set(pids))
+
+
+def parse_proc_net_tcp(text: str, port: int):
+    """解析 `/proc/net/tcp(6)` 文本，返回监听该端口的 socket inode 列表 / [] / None。"""
+    if text is None:
+        return None
+    lines = [ln.strip() for ln in str(text).splitlines() if ln.strip()]
+    if not lines:
+        return []
+    if not lines[0].lower().startswith("sl"):
+        return None
+    inodes = []
+    for line in lines[1:]:
+        parts = line.split()
+        if len(parts) < 10:
+            return None
+        local, rem, state = parts[1], parts[2], parts[3].upper()
+        if ":" not in local or ":" not in rem:
+            return None
+        try:
+            lhex, lport = local.rsplit(":", 1)
+            rhex, rport = rem.rsplit(":", 1)
+            lport_i = int(lport, 16)
+            rport_i = int(rport, 16)
+        except ValueError:
+            return None
+        if state != "0A" or lport_i != port:
+            continue
+        allowed = ("0100007F", "00000000") if len(lhex) == 8 else (
+            "0" * 32, "00000000000000000000000001000000")
+        if lhex.upper() not in allowed:
+            continue
+        if rport_i != 0 or any(c != "0" for c in rhex):
+            continue
+        inodes.append(parts[9])
+    return sorted(set(inodes))
+
+
+def _win_tasklist_image(pid: int) -> Optional[str]:
+    try:
+        p = subprocess.run(
+            ["tasklist", "/fi", f"PID eq {int(pid)}", "/fo", "csv", "/nh"],
+            capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode != 0:
+        return None
+    for line in _decode_text(p.stdout).splitlines():
+        line = line.strip()
+        if not line or not line.startswith('"'):
+            continue
+        try:
+            row = next(csv.reader([line]))
+        except Exception:
+            continue
+        if row and row[0].strip():
+            return row[0].strip()
+    return None
+
+
+def _win_full_image_path(pid: int) -> Optional[str]:
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD)]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        h = k.OpenProcess(0x1000, False, int(pid))
+        if not h:
+            return None
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(buf))
+            if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return buf.value or None
+            return None
+        finally:
+            k.CloseHandle(h)
+    except Exception:
+        return None
+
+
+def _win_process_path(pid: int) -> Optional[str]:
+    image = _win_tasklist_image(pid)
+    full = _win_full_image_path(pid)
+    return full or image
+
+
+def _linux_process_path(pid: int) -> Optional[str]:
+    try:
+        return os.readlink(f"/proc/{int(pid)}/exe")
+    except OSError:
+        return None
+
+
+def _linux_pids_for_inodes(inodes):
+    wanted = set(str(x) for x in inodes)
+    found = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return None
+    for name in entries:
+        if not name.isdigit():
+            continue
+        fd_dir = f"/proc/{name}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target.endswith("]"):
+                ino = target[len("socket:["):-1]
+                if ino in wanted:
+                    found.setdefault(ino, set()).add(int(name))
+    if any(ino not in found for ino in wanted):
+        return None
+    return sorted({pid for pids in found.values() for pid in pids})
+
+
+def _linux_port_owner(port: int):
+    ss = shutil.which("ss")
+    if ss:
+        try:
+            p = subprocess.run([ss, "-ltnp"], capture_output=True, timeout=10)
+            if p.returncode == 0:
+                pids = parse_ss(_decode_text(p.stdout), port)
+                if pids is None:
+                    return None
+                return [PortOwner(pid, _linux_process_path(pid)) for pid in pids]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    inodes = []
+    any_file = False
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        any_file = True
+        got = parse_proc_net_tcp(text, port)
+        if got is None:
+            return None
+        inodes.extend(got)
+    if not any_file:
+        return None
+    inodes = sorted(set(inodes))
+    if not inodes:
+        return []
+    pids = _linux_pids_for_inodes(inodes)
+    if pids is None:
+        return None
+    return [PortOwner(pid, _linux_process_path(pid)) for pid in pids]
+
+
+def port_owner(port: int):
+    """返回监听该端口的属主列表。
+
+    [] = 无监听者；None = 无法判断；列表 = 属主（pid, 程序路径或 None）。
+    只读监听表（Windows netstat / Linux ss 或 /proc），不连接任何端口。
+    """
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        return None
+    if os.name == "nt":
+        try:
+            p = subprocess.run(["netstat", "-ano", "-p", "tcp"],
+                               capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if p.returncode != 0:
+            return None
+        pids = parse_netstat(_decode_text(p.stdout), port)
+        if pids is None:
+            return None
+        return [PortOwner(pid, _win_process_path(pid)) for pid in pids]
+    return _linux_port_owner(port)
+
+
+def own_qemu_pid() -> Optional[int]:
+    """本项目记录的 QEMU pid（vm/qemu.pid，且仍存活）；没有则 None。"""
+    try:
+        pid = DPCTL.read_pid()
+        if pid and DPCTL.pid_alive(pid):
+            return int(pid)
+    except Exception:
+        pass
+    return None
+
+
+PREFLIGHT_PORTS = (("SSH", DPCTL.SSH_PORT), ("QMP", DPCTL.QMP_PORT),
+                   ("串口", DPCTL.SERIAL_PORT))
+
+
+def preflight_start() -> tuple[bool, str]:
+    """启动前端口预检（只看监听表，不结束任何进程）。
+
+    * 任一端口被非本项目 QEMU 占用 → 拦截，提示端口/pid/程序名与下一步；
+    * 被本项目 QEMU（vm/qemu.pid 存活）占用 → 拦截，提示用「关机」或「立即断电」；
+    * 无监听者 → 放行；
+    * port_owner 返回 None（无法判断）→ 放行并写日志。
+    """
+    own = own_qemu_pid()
+    conflicts = []
+    own_hits = []
+    for label, port in PREFLIGHT_PORTS:
+        owners = port_owner(port)
+        if owners is None:
+            log.warning("启动预检：无法判断 %s 端口 %s 的归属，已放行", label, port)
+            continue
+        for owner in owners:
+            if own is not None and owner.pid == own:
+                own_hits.append((label, port, owner))
+            else:
+                conflicts.append((label, port, owner))
+    if conflicts:
+        label, port, owner = conflicts[0]
+        return False, T.status_start_port_conflict(
+            label, port, owner.pid, owner.program)
+    if own_hits:
+        label, port, owner = own_hits[0]
+        return False, T.status_start_own_vm_running(label, port, owner.pid)
+    return True, ""
 
 
 def serial_tail(lines: int = 200, max_bytes: int = 1 << 18) -> str:
@@ -660,6 +1045,9 @@ def set_scan_enabled(on: bool) -> None:
 def start_vm(pack: Optional[str], fresh: bool = False,
              rescue: bool = False, scan: Optional[bool] = None) -> tuple[int, str]:
     """起 VM。**必须 `--display none`** —— 控制台自己占 QMP（决策 #24）。"""
+    ok, note = preflight_start()
+    if not ok:
+        return 1, note
     args = ["up", "--display", "none"]
     if pack:
         args += ["--pack", pack]
@@ -684,6 +1072,9 @@ def fast_status(pack: Optional[str]) -> dict:
 
 def start_vm_fast(pack: Optional[str]) -> tuple[int, str]:
     """从首页快照恢复。快照盘是独立的 qcow2，里面没有音频；也不预加载扫描翻译。"""
+    ok, note = preflight_start()
+    if not ok:
+        return 1, note
     args = ["up", "--display", "none", "--fast", "--no-scan"]
     if pack:
         args += ["--pack", pack]
@@ -788,6 +1179,11 @@ def restart_vm(pack: Optional[str]) -> list:
     steps.append((T.STATUS_ACTION_START_LOG, up))
     done = []
     for label, argv in steps:
+        if argv and argv[0] == "up":
+            ok, note = preflight_start()
+            if not ok:
+                done.append((label, 1, note))
+                break
         rc, out = run_dpctl(argv, timeout=600)
         done.append((label, rc, out))
         if rc != 0:                     # 关机失败就别接着起，免得起两个

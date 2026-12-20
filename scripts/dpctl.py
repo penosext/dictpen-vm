@@ -1917,7 +1917,29 @@ def cmd_sysinfo(args):
     return rc
 
 
+def set_console_title(title):
+    """设置当前控制台窗口标题：Windows 用 SetConsoleTitleW，其它平台发 ANSI OSC 0。"""
+    if is_windows():
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetConsoleTitleW(str(title))
+        except Exception:
+            pass
+        return
+    try:
+        sys.stdout.write(f"\x1b]0;{title}\x07")
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+
+def shell_title():
+    pack = current_pack_name()
+    return f"终端 · {pack}" if pack else "终端"
+
+
 def cmd_shell(args):
+    set_console_title(shell_title())
     if not port_open(SSH_PORT):
         print("ssh port is not open; is the VM running? (dpctl up)")
         return 1

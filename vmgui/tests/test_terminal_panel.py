@@ -122,6 +122,17 @@ class PanelBase(WindowTestBase):
     def setUp(self):
         super().setUp()
         self.sessions = []
+        self._own_pid = 4242
+        self._owners = [harness.PortOwner(
+            4242, r"C:\qemu\qemu-system-aarch64.exe")]
+        self._po = mock.patch.object(
+            harness, "port_owner", side_effect=lambda port: self._owners)
+        self._op = mock.patch.object(
+            harness, "own_qemu_pid", side_effect=lambda: self._own_pid)
+        self._po.start()
+        self.addCleanup(self._po.stop)
+        self._op.start()
+        self.addCleanup(self._op.stop)
 
         def factory():
             session = FakeSession()
@@ -420,11 +431,10 @@ class TestReachabilityNonBlocking(PanelBase):
                             f"GUI 线程被 _begin_connect 阻塞 {elapsed_ms:.1f} ms")
             self.assertEqual(panel.state, "connecting")
             self.assertTrue(_wait_until(self.app,
-                                        lambda: panel.state == "failed", 3000),
+                                        lambda: panel.state == "failed", 6000),
                             "不响应的 SSH 端口应在探测超时后判失败")
         self.assertEqual(panel.failure_kind, "not_running")
-        self.assertEqual(self.sessions[0].started, False,
-                         "banner 未就绪不得启动会话")
+        self.assertEqual(self.sessions, [], "banner 未就绪不得创建会话")
 
     def test_reachable_requires_ssh_banner(self):
         panel = self.make_panel(reachable=False)
@@ -453,6 +463,141 @@ class TestReachabilityNonBlocking(PanelBase):
         with mock.patch.object(TP, "default_ssh_params",
                                return_value={"port": port, "keys": []}):
             self.assertTrue(panel._reachable(), "读到 SSH- banner 才算就绪")
+
+    def _delayed_banner_listener(self, delay=1.0):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        srv.settimeout(0.2)
+        port = srv.getsockname()[1]
+        stop = threading.Event()
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    continue
+
+                def reply(c=conn):
+                    try:
+                        time.sleep(delay)
+                        c.sendall(b"SSH-2.0-delayed\r\n")
+                    except OSError:
+                        pass
+                    finally:
+                        try:
+                            c.close()
+                        except OSError:
+                            pass
+
+                threading.Thread(target=reply, daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+
+        def cleanup():
+            stop.set()
+            try:
+                srv.close()
+            except OSError:
+                pass
+
+        self.addCleanup(cleanup)
+        return port
+
+    def test_reachable_timeout_2s_passes_delayed_banner_0_5s_fails(self):
+        self.assertEqual(TP.REACH_TIMEOUT, 2.0)
+        port = self._delayed_banner_listener(delay=1.0)
+        panel = self.make_panel(reachable=False)
+        with mock.patch.object(TP, "default_ssh_params",
+                               return_value={"port": port, "keys": []}):
+            with mock.patch.object(TP, "REACH_TIMEOUT", 0.5):
+                self.assertFalse(panel._reachable(),
+                                 "0.5 秒超时读不到 1 秒后才发的 banner")
+            with mock.patch.object(TP, "REACH_TIMEOUT", 2.0):
+                self.assertTrue(panel._reachable(),
+                                "2.0 秒超时应能读到 1 秒后才发的 banner")
+
+
+class TestPortConflict(PanelBase):
+    """T3.2 C：建连前检查 SSH 端口属主。"""
+
+    def _connect(self, panel):
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+            panel._retry_timer.stop()
+            panel._on_retry_timer()
+            return _wait_until(self.app, lambda: panel.state != "connecting")
+
+    def test_foreign_owner_fails_port_conflict_without_session(self):
+        self._owners = [harness.PortOwner(9999, r"C:\tools\python.exe")]
+        panel = self.make_panel()
+        self.assertTrue(self._connect(panel))
+        expected = T.status_term_port_conflict(2222, 9999, "python.exe")
+        self.assertEqual(panel.state, "failed")
+        self.assertEqual(panel.failure_kind, "port_conflict")
+        self.assertEqual(panel.banner_label.text(), expected)
+        self.assertEqual(panel.banner_label.toolTip(), expected)
+        self.assertTrue(panel.banner.isVisible())
+        self.assertEqual(self.sessions, [], "端口冲突不得创建会话")
+        self.assertFalse(panel._retry_timer.isActive(), "port_conflict 不自动重试")
+        self.assertTrue(panel.reconnect_btn.isEnabled())
+
+    def test_mixed_owners_with_foreign_pid_is_conflict(self):
+        self._owners = [harness.PortOwner(4242, "qemu-system-aarch64.exe"),
+                        harness.PortOwner(8888, "/usr/bin/other")]
+        panel = self.make_panel()
+        self.assertTrue(self._connect(panel))
+        self.assertEqual(panel.failure_kind, "port_conflict")
+        self.assertIn("pid 8888", panel.banner_label.text())
+        self.assertEqual(self.sessions, [])
+
+    def test_all_owners_ours_connects(self):
+        panel = self.make_panel()
+        self.assertTrue(self._connect(panel))
+        self.assertEqual(panel.state, "connected")
+        self.assertEqual(len(self.sessions), 1)
+
+    def test_no_owner_with_vm_running_treated_as_not_ready_and_retries(self):
+        self._owners = []
+        panel = self.make_panel()
+        self.assertTrue(self._connect(panel))
+        self.assertEqual(panel.state, "failed")
+        self.assertEqual(panel.failure_kind, "not_running")
+        self.assertTrue(panel._retry_timer.isActive(), "无监听者按未就绪退避重试")
+        self.assertEqual(self.sessions, [])
+
+    def test_unknown_owner_continues_and_sets_info_bar_tooltip(self):
+        self._owners = None
+        panel = self.make_panel()
+        self.assertTrue(self._connect(panel))
+        self.assertEqual(panel.state, "connected")
+        self.assertEqual(len(self.sessions), 1)
+        self.assertEqual(panel.info_bar.toolTip(), T.TIP_TERM_PORT_OWNER_UNKNOWN_TIP)
+
+    def test_reconnect_rechecks_owner_and_blocks_conflict(self):
+        panel = self.make_panel()
+        self.assertTrue(self._connect(panel))
+        self.assertEqual(panel.state, "connected")
+        old = self.sessions[0]
+        self._owners = [harness.PortOwner(7777, r"C:\Windows\System32\svchost.exe")]
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.reconnect()
+            self.assertTrue(_wait_until(
+                self.app, lambda: panel.state == "failed"))
+        self.assertEqual(panel.failure_kind, "port_conflict")
+        self.assertEqual(len(self.sessions), 1, "冲突时不得创建新会话")
+        self.assertGreaterEqual(old.close_calls, 1, "重连前先清理旧会话")
+        self.assertIn("svchost.exe", panel.banner_label.text())
+        self.assertIn("pid 7777", panel.banner_label.text())
+
+    def test_session_error_kinds_include_port_conflict(self):
+        from vmgui.term.errors import SessionError as SE
+        self.assertIn("port_conflict", SE.KINDS)
+        err = SE("port_conflict", "x")
+        self.assertEqual(err.kind, "port_conflict")
+        with self.assertRaises(ValueError):
+            SE("bogus", "x")
 
 
 class TestDpctlJobCancel(unittest.TestCase):
@@ -662,6 +807,19 @@ class TestPanelUi(PanelBase):
 
 
 class TestWindowIntegration(WindowTestBase):
+    def setUp(self):
+        super().setUp()
+        self._owners = [harness.PortOwner(4242, "qemu-system-aarch64.exe")]
+        self._own_pid = 4242
+        self._po = mock.patch.object(
+            harness, "port_owner", side_effect=lambda port: self._owners)
+        self._op = mock.patch.object(
+            harness, "own_qemu_pid", side_effect=lambda: self._own_pid)
+        self._po.start()
+        self.addCleanup(self._po.stop)
+        self._op.start()
+        self.addCleanup(self._op.stop)
+
     def _window(self, width=1000, height=700, **kwargs):
         kwargs.setdefault("apply_decision", False)
         return self.make_window(width=width, height=height,

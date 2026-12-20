@@ -33,7 +33,7 @@ from .window_const import RESERVED_TERMINAL_SHORTCUTS
 # 退避：先 1、2、3、5 秒，之后每次翻倍，封顶 120 秒。
 RETRY_DELAYS = (1.0, 2.0, 3.0, 5.0)
 RETRY_MAX_S = 120.0
-REACH_TIMEOUT = 0.5
+REACH_TIMEOUT = 2.0
 TRANSIENT_KINDS = ("not_running", "timeout")
 OVERFLOW_WIDTH = 560
 
@@ -63,6 +63,7 @@ class TerminalPanel(QWidget):
     _failed = Signal(int, str, str)
     _closed_sig = Signal(int, str)
     _probe_done = Signal(int, bool, str, str)
+    _probe_note = Signal(int, str)
 
     def __init__(self, parent=None, *, cfg=None, pack_getter=None,
                  session_factory=None) -> None:
@@ -75,6 +76,7 @@ class TerminalPanel(QWidget):
         self.state = "no_vm"
         self.failure_kind = ""
         self.failure_detail = ""
+        self.failure_body = ""
         self.close_reason = ""
         self._vm_running = False
         self._ever_connected = False
@@ -95,6 +97,7 @@ class TerminalPanel(QWidget):
         self._failed.connect(self._on_failed_gui, Qt.QueuedConnection)
         self._closed_sig.connect(self._on_closed_gui, Qt.QueuedConnection)
         self._probe_done.connect(self._on_probe_done_gui, Qt.QueuedConnection)
+        self._probe_note.connect(self._on_probe_note_gui, Qt.QueuedConnection)
 
         self._build_ui()
         self._apply_state()
@@ -220,7 +223,8 @@ class TerminalPanel(QWidget):
             self.banner_label.setText(T.STATUS_TERM_BANNER_CLOSED_LOG)
             self.banner_label.setToolTip(self.close_reason or "")
         elif self.state == "failed":
-            self.banner_label.setText(T.status_term_failed_body(self.failure_kind))
+            self.banner_label.setText(
+                self.failure_body or T.status_term_failed_body(self.failure_kind))
             self.banner_label.setToolTip(self.failure_detail or "")
         else:
             self.banner_label.setText("")
@@ -243,7 +247,7 @@ class TerminalPanel(QWidget):
         """探测 SSH 是否真的就绪（只连 127.0.0.1:2222，不碰 QMP 端口）。
 
         只做 TCP connect 不够：QEMU 的 hostfwd 在客机 sshd 起来之前就会接受连接，
-        所以这里再读 SSH 协议 banner（0.5 秒超时）；调用方保证在后台线程执行。
+        所以这里再读 SSH 协议 banner（REACH_TIMEOUT 秒超时）；调用方保证在后台线程执行。
         """
         try:
             port = int(default_ssh_params()["port"])
@@ -322,16 +326,10 @@ class TerminalPanel(QWidget):
         gen = self._gen
         self.failure_kind = ""
         self.failure_detail = ""
+        self.failure_body = ""
         self._set_state("connecting")
-        try:
-            session = self._session_factory()
-        except Exception as exc:
-            self._handle_failure(gen, "other", str(exc))
-            return
-        self._session = session
-        self.view.attach_session(session)
-        # 3.1：SSH 可达性探测可能阻塞（最长 REACH_TIMEOUT），一律放后台线程；
-        # 结果经排队信号 _probe_done 回 GUI 线程再决定建连或失败。
+        # T3.1/T3.2：端口属主与 SSH 可达性探测都可能阻塞，一律放后台线程；
+        # 结果经排队信号回 GUI 线程。会话只在探测通过后才创建（端口冲突时不建会话）。
         threading.Thread(target=self._probe_worker, args=(gen,),
                          name="term-panel-probe", daemon=True).start()
 
@@ -348,6 +346,22 @@ class TerminalPanel(QWidget):
         try:
             if not harness.vm_running():
                 raise SessionError("not_running", "虚拟机未运行")
+            port = int(default_ssh_params()["port"])
+            owners = harness.port_owner(port)
+            if owners is None:
+                self._safe_emit(self._probe_note, gen, "unknown")
+            else:
+                self._safe_emit(self._probe_note, gen, "known")
+                own = harness.own_qemu_pid()
+                others = [o for o in owners if own is None or o.pid != own]
+                if others:
+                    owner = others[0]
+                    raise SessionError(
+                        "port_conflict",
+                        T.status_term_port_conflict(port, owner.pid,
+                                                    owner.program))
+                if not owners:
+                    raise SessionError("not_running", "SSH 端口未就绪")
             if not self._reachable():
                 raise SessionError("not_running", "SSH 端口未就绪")
         except SessionError as exc:
@@ -358,6 +372,14 @@ class TerminalPanel(QWidget):
             return
         self._safe_emit(self._probe_done, gen, True, "", "")
 
+    def _on_probe_note_gui(self, gen: int, note: str) -> None:
+        if gen != self._gen or self._shutting_down:
+            return
+        if note == "unknown":
+            self.info_bar.setToolTip(T.TIP_TERM_PORT_OWNER_UNKNOWN_TIP)
+        else:
+            self.info_bar.setToolTip("")
+
     def _on_probe_done_gui(self, gen: int, ok: bool, kind: str,
                            message: str) -> None:
         if gen != self._gen or self._shutting_down:
@@ -365,9 +387,13 @@ class TerminalPanel(QWidget):
         if not ok:
             self._on_failed_gui(gen, kind, message)
             return
-        session = self._session
-        if session is None:
+        try:
+            session = self._session_factory()
+        except Exception as exc:
+            self._handle_failure(gen, "other", str(exc))
             return
+        self._session = session
+        self.view.attach_session(session)
 
         def on_ready() -> None:
             try:
@@ -414,6 +440,7 @@ class TerminalPanel(QWidget):
             return
         self.failure_kind = kind
         self.failure_detail = message
+        self.failure_body = message if kind == "port_conflict" else ""
         self._teardown_session()
         self._set_state("failed")
         if (kind in TRANSIENT_KINDS and self._vm_running
