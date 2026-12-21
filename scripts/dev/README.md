@@ -1,6 +1,7 @@
-# scripts/dev：window.py 拆分与证明（M2）
+# scripts/dev：window.py 拆分与证明（M2）、合并助手
 
-这套脚本只在**搬运** window.py 时使用，不属于运行时，也不进入测试套件。
+这套脚本只在**搬运** window.py 与**合并到 main** 时使用，不属于运行时。
+（`merge_to_main.py` 的临时仓库测试在 `vmgui/tests/test_merge_helper.py`。）
 
 ## 前置
 
@@ -68,3 +69,21 @@ QT_QPA_PLATFORM=offscreen python -m unittest vmgui.tests.test_window_structure
 
 它检查：公开名字与对象身份、没有模块 import `window.py`、单模块 ≤900 行、
 mixin 之间无同名方法、MRO 固定、信号/槽清单固定、每个 mixin 的方法名清单固定。
+
+## 4. 合并到 main（merge_to_main.py）
+
+在**要合并的工作树**里、**一个终端**中执行；不要 checkout `main`，不要碰其它 worktree：
+
+```sh
+# 只检查并列出待推送提交，不推送
+python scripts/dev/merge_to_main.py --dry-run
+
+# 真正推送：按提示键入「推送 <短哈希>」确认
+python scripts/dev/merge_to_main.py
+```
+
+脚本流程：`git fetch` → 要求工作树干净 → 要求 `origin/main` 是 `HEAD` 的祖先（否则打印
+「需要先合并 origin/main」并退出非零，不自动合并）→ 列出 `origin/main..HEAD` 的提交 →
+要求键入「推送 <短哈希>」确认 → `git push origin HEAD:main`（不加 `--force`、不加 `+`）→
+`git ls-remote` 复核远端 `main` 等于 `HEAD`。不 checkout、不 reset、不改本地分支、不碰其它
+worktree。分支与合并约定见 `docs/多项目同机使用.md`。
