@@ -48,6 +48,7 @@ also works over plain SSH.  Host tools follow the same rule: `DICTPEN_QEMU` /
 import argparse
 import base64
 import json
+import logging
 import os
 import posixpath
 import re
@@ -95,9 +96,12 @@ QEMU_IMG = _find_exe("DICTPEN_QEMU_IMG",
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import batterylib                                # noqa: E402  电池 sysfs 的纯逻辑
 import packlib                                   # noqa: E402  固件包（packs/）
+import procutil                                  # noqa: E402  端口属主 / 进程创建时间 / pid 旁路
 import runtimes                                  # noqa: E402  可插拔 boot backend
 from packlib import PackError                    # noqa: E402
 from runtimes import BootContext, UnsupportedPlatform   # noqa: E402
+
+log = logging.getLogger("dpctl")
 
 KEY = os.path.join(ROOT, "tools", "ssh", "id_devvm")
 # 备用身份：部分固件的 dropbear 没编 ed25519，只认 ecdsa-sha2-*
@@ -316,10 +320,19 @@ def qemu_pids():
         return []
 
 
+def own_qemu_pid():
+    """本工作树 vm/qemu.pid 记录的 pid，存活且创建时间一致；否则 None。"""
+    return procutil.own_qemu_pid(PID_FILE)
+
+
+def foreign_qemus():
+    """映像名为 qemu-system-aarch64* 但不是本项目已验证 pid 的进程。"""
+    return procutil.foreign_qemus(PID_FILE)
+
+
 def vm_running():
-    if pid_alive(read_pid()):
-        return True
-    return bool(qemu_pids())
+    """只做 pid 读取与创建时间核对（不跑 netstat/ss，不枚举进程）。"""
+    return own_qemu_pid() is not None
 
 
 def ssh_base(interactive=False):
@@ -341,6 +354,64 @@ SSH_TRANSPORT_ERRORS = ("Connection refused", "Connection reset",
                         "kex_exchange_identification", "Connection closed",
                         "Connection timed out", "No route to host")
 
+PROJECT_PORTS = (
+    ("SSH", SSH_PORT), ("串口", SERIAL_PORT), ("监视器", MONITOR_PORT),
+    ("QMP", QMP_PORT), ("蓝牙", BT_PORT), ("VNC", VNC_PORT),
+    ("ADB", ADB_HOST_PORT),
+)
+_ENDPOINT_CACHE = {}
+ENDPOINT_CACHE_TTL = 3.0
+
+
+class ForeignEndpoint(ConnectionError):
+    """端口被不是本项目 QEMU 的进程占用时拒绝连接。"""
+
+    def __init__(self, kind, port, pid, program):
+        self.kind = kind
+        self.port = int(port)
+        self.pid = int(pid)
+        self.program = program
+        self.message = (
+            f"{kind} 端口 {self.port} 被其他进程占用（pid {self.pid}，"
+            f"{program}）；它不是本项目启动的 QEMU，已拒绝连接。")
+        super().__init__(self.message)
+
+
+def _snapshot_port(port):
+    """按端口缓存 3 秒的监听属主快照；None = 无法判断。"""
+    port = int(port)
+    now = time.monotonic()
+    hit = _ENDPOINT_CACHE.get(port)
+    if hit is not None and now - hit[0] < ENDPOINT_CACHE_TTL:
+        return hit[1]
+    snap = procutil.listeners([port])
+    owners = None if snap is None else snap.get(port, [])
+    _ENDPOINT_CACHE[port] = (now, owners)
+    return owners
+
+
+def guest_endpoint_check(kind):
+    """连接客机前确认端口属主：不是本项目已验证 QEMU 就抛 ForeignEndpoint。
+
+    属主未知或本项目没有记录的 QEMU → 放行并记日志。
+    """
+    if kind not in ("ssh", "serial"):
+        raise ValueError(f"unknown endpoint kind: {kind!r}")
+    port = SSH_PORT if kind == "ssh" else SERIAL_PORT
+    own = own_qemu_pid()
+    if own is None:
+        log.warning("guest_endpoint_check(%s): 本项目没有记录的 QEMU，放行端口 %s",
+                    kind, port)
+        return
+    owners = _snapshot_port(port)
+    if owners is None:
+        log.warning("guest_endpoint_check(%s): 无法判断端口 %s 的归属，放行",
+                    kind, port)
+        return
+    for owner in owners:
+        if owner.pid != own:
+            raise ForeignEndpoint(kind, port, owner.pid, owner.program)
+
 
 def _shq(s):
     """POSIX 单引号转义：把一个**参数**安全地塞进 guest 的 `sh` 命令里。
@@ -359,6 +430,7 @@ def guest_run(cmd, timeout=60, force_serial=False):
     the serial console so `dpctl sh` works throughout the boot.
     """
     if not force_serial:
+        guest_endpoint_check("ssh")
         try:
             p = subprocess.run(ssh_base() + [cmd], capture_output=True, timeout=timeout)
             err = p.stderr.decode("utf-8", "replace")
@@ -368,6 +440,7 @@ def guest_run(cmd, timeout=60, force_serial=False):
             return 124, f"ssh timed out after {timeout}s"
         except FileNotFoundError:
             pass
+    guest_endpoint_check("serial")
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from console import Serial
     try:
@@ -445,8 +518,7 @@ def start_bt_emu():
     proc = subprocess.Popen([sys.executable, script, "--port", str(BT_PORT)],
                             cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                             creationflags=flags)
-    with open(BT_PID_FILE, "w") as f:
-        f.write(str(proc.pid))
+    procutil.write_pid_record(BT_PID_FILE, proc.pid)
     print(f"  bt:     virtual HCI controller (pid {proc.pid}, port {BT_PORT})")
 
 
@@ -470,8 +542,7 @@ def start_pointer():
     proc = subprocess.Popen([sys.executable, "-u", script, "pointer"], cwd=ROOT,
                             stdout=log, stderr=subprocess.STDOUT,
                             creationflags=flags)
-    with open(POINTER_PID_FILE, "w") as f:
-        f.write(str(proc.pid))
+    procutil.write_pid_record(POINTER_PID_FILE, proc.pid)
     print(f"  pointer: touch-feedback overlay (pid {proc.pid})"
           f"   [hide with `dpctl up --no-pointer` or `dpctl nopointer`]")
 
@@ -604,8 +675,7 @@ def start_vmgui(python_cmd, profile="", pack_name=""):
     proc = subprocess.Popen(python_cmd + args, cwd=ROOT,
                             stdout=log, stderr=subprocess.STDOUT,
                             creationflags=flags)
-    with open(VMGUI_PID_FILE, "w") as f:
-        f.write(str(proc.pid))
+    procutil.write_pid_record(VMGUI_PID_FILE, proc.pid)
     # 前端是"起了就返回"，所以要看一眼它有没有秒退：profile 名字写错之类的问题
     # 以前会静默变成"没有窗口"，只留下一个空日志。
     time.sleep(1.5)
@@ -633,14 +703,16 @@ def stop_vmgui():
 
 
 def console_pid():
-    """控制台（可视化操作界面）的 pid；没在跑返回 None。"""
-    try:
-        pid = int(open(CONSOLE_PID_FILE).read().strip())
-    except (OSError, ValueError):
+    """控制台（可视化操作界面）的 pid；没在跑返回 None（核对创建时间）。"""
+    rec = procutil.read_pid_record(CONSOLE_PID_FILE)
+    if rec is None:
         if os.path.exists(CONSOLE_PID_FILE):
-            os.remove(CONSOLE_PID_FILE)
+            procutil.remove_pid_record(CONSOLE_PID_FILE)
         return None
-    return pid if pid_alive(pid) else None
+    if not procutil.pid_matches(rec):
+        procutil.remove_pid_record(CONSOLE_PID_FILE)
+        return None
+    return rec.pid
 
 
 def stop_console():
@@ -672,19 +744,20 @@ def kill_pid(pid, force=True):
 
 
 def _kill_pid_file(path):
-    """按记账文件收掉一个进程；顺手清掉失效的记账。返回 pid 或 None。"""
-    pid = None
-    try:
-        pid = int(open(path).read().strip())
-    except (OSError, ValueError):
-        pid = None
-    if pid:
-        kill_pid(pid, force=True)
-    try:
-        os.remove(path)
-    except OSError:
-        pass
-    return pid
+    """按记账文件收掉一个进程（先核对创建时间）；顺手清掉失效的记账。返回 pid 或 None。"""
+    rec = procutil.read_pid_record(path)
+    if rec is None:
+        procutil.remove_pid_record(path)
+        return None
+    if not procutil.pid_matches(rec):
+        if procutil.pid_alive(rec.pid):
+            print(f"  stale: {os.path.basename(path)} pid {rec.pid} 创建时间不符，"
+                  "视为残留，未结束进程")
+        procutil.remove_pid_record(path)
+        return None
+    kill_pid(rec.pid, force=True)
+    procutil.remove_pid_record(path)
+    return rec.pid
 
 
 CONSOLE_LOG = os.path.join(VM, "console.out")
@@ -721,11 +794,8 @@ def start_console(pack=""):
     # 双击两次是这里最常见的形状。两个控制台抢一个 QMP 的后果不是"报错"，
     # 而是**其中一个永远拿不到帧**（QEMU 的 chardev 只服务一个客户端），
     # 所以宁可这里直接拒绝，也不许它变成一条要人去查触摸链的超时。
-    try:
-        live = int(open(CONSOLE_PID_FILE).read().strip())
-    except (OSError, ValueError):
-        live = None
-    if live and pid_alive(live):
+    live = console_pid()
+    if live:
         print(f"[!] 已经有一个控制台在跑（pid {live}）—— 用它，或者先关掉那个窗口。")
         return 1
     owner = qmp_owner(exclude_pid=live)
@@ -783,14 +853,13 @@ def qmp_owner(exclude_pid=None):
     if not vm_running():
         return None
     for label, path in (("console", CONSOLE_PID_FILE), ("vmgui", VMGUI_PID_FILE)):
-        try:
-            pid = int(open(path).read().strip())
-        except (OSError, ValueError):
+        rec = procutil.read_pid_record(path)
+        if rec is None:
             continue
-        if pid == exclude_pid:
+        if rec.pid == exclude_pid:
             continue
-        if pid_alive(pid):
-            return f"{label} pid {pid}"
+        if procutil.pid_matches(rec):
+            return f"{label} pid {rec.pid}"
     return None
 
 
@@ -1468,6 +1537,42 @@ exec sh ./run-amr.sh "$amr" "$@"
         return 1
 
 
+def _preflight_project_ports():
+    """启动前一次 listeners 快照检查全部本项目端口；返回 (ok, message)。"""
+    own = own_qemu_pid()
+    snap = procutil.listeners([port for _label, port in PROJECT_PORTS])
+    if snap is None:
+        for label, port in PROJECT_PORTS:
+            log.warning("启动前预检：无法判断 %s 端口 %s 的归属，已放行", label, port)
+        return True, ""
+    conflicts = []
+    own_hits = []
+    for label, port in PROJECT_PORTS:
+        for owner in snap.get(port, []):
+            if own is not None and owner.pid == own:
+                own_hits.append((label, port, owner))
+            else:
+                conflicts.append((label, port, owner))
+    if conflicts:
+        lines = ["启动前预检失败：端口被占用，未启动 QEMU",
+                 "  端口  占用 pid  程序"]
+        seen = set()
+        for label, port, owner in conflicts:
+            key = (port, owner.pid)
+            if key in seen:
+                continue
+            seen.add(key)
+            lines.append(f"  {label} {port}  pid {owner.pid}  {owner.program}")
+        lines.append("先停止占用这些端口的进程，或改用其他端口。")
+        return False, "\n".join(lines)
+    if own_hits:
+        label, port, owner = own_hits[0]
+        return False, (
+            f"启动前预检：本项目虚拟机已在运行（pid {owner.pid}，占用 {label} 端口 "
+            f"{port}）；请先执行 `dpctl down` 再启动。")
+    return True, ""
+
+
 def cmd_up(args):
     direct_init = getattr(args, "direct_init", None)
     if direct_init and args.mode != "bwrap":
@@ -1495,6 +1600,10 @@ def cmd_up(args):
     if args.amr or args.runtime_dir:
         print("dpctl: --amr 可用于 --mode bwrap 或 --mode miniapp；--runtime-dir 仅用于 --mode miniapp。", file=sys.stderr)
         return 2
+    ok, preflight_msg = _preflight_project_ports()
+    if not ok:
+        print(preflight_msg)
+        return 1
     if vm_running():
         # 双击 run-vm.cmd 的本意是「看这台笔」。已经在跑的时候只丢一句英文报错、然后关窗，
         # 人就以为坏了（2026-10-25 人报）。这里调实时画面（vmgui），不是截图轮询。
@@ -1698,8 +1807,7 @@ def cmd_up(args):
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if is_windows() else 0
     proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT,
                             creationflags=flags)
-    with open(PID_FILE, "w") as f:
-        f.write(str(proc.pid))
+    procutil.write_pid_record(PID_FILE, proc.pid)
     write_current_pack(pack.name)
     print(f"VM started (pid {proc.pid})"
           + (", GUI window should appear" if display == "gtk" else ""))
@@ -1744,11 +1852,120 @@ def _stop_helpers():
     return stopped
 
 
+def _port_owned_by(port, own, label):
+    snap = procutil.listeners([port])
+    owners = None if snap is None else snap.get(port, [])
+    if owners is None:
+        print(f"  skip {label} poweroff: 无法判断端口 {port} 的归属")
+        return False
+    if not owners:
+        print(f"  skip {label} poweroff: 端口 {port} 没有监听者")
+        return False
+    for owner in owners:
+        if owner.pid != own:
+            print(f"  skip {label} poweroff: 端口 {port} 被其他进程占用"
+                  f"（pid {owner.pid}，{owner.program}）")
+            return False
+    return True
+
+
+def _ssh_only_poweroff(timeout=8):
+    """只走 SSH 发 poweroff；返回 (rc, out, 是否需回落串口)。"""
+    try:
+        p = subprocess.run(ssh_base() + ["poweroff"], capture_output=True,
+                           timeout=timeout)
+        err = p.stderr.decode("utf-8", "replace")
+        if p.returncode != 255 or not any(e in err for e in SSH_TRANSPORT_ERRORS):
+            return p.returncode, p.stdout.decode("utf-8", "replace"), False
+        return p.returncode, err, True
+    except subprocess.TimeoutExpired:
+        return 124, f"ssh timed out after {timeout}s", False
+    except FileNotFoundError:
+        return 127, "", True
+
+
+def _monitor_powerdown(timeout=2):
+    """通过监视器端口 4445 发 system_powerdown（不使用 QMP）。"""
+    try:
+        with socket.create_connection(("127.0.0.1", MONITOR_PORT),
+                                      timeout=timeout) as s:
+            s.settimeout(timeout)
+            try:
+                s.recv(4096)
+            except OSError:
+                pass
+            s.sendall(b"system_powerdown\n")
+            time.sleep(0.1)
+    except OSError:
+        pass
+
+
+def _graceful_poweroff(own):
+    delivered = False
+    if _port_owned_by(SSH_PORT, own, "SSH"):
+        _rc, _out, need_fallback = _ssh_only_poweroff(8)
+        if not need_fallback:
+            delivered = True
+    if not delivered:
+        if _port_owned_by(SERIAL_PORT, own, "串口"):
+            try:
+                guest_run("poweroff", timeout=8, force_serial=True)
+                delivered = True
+            except ForeignEndpoint as exc:
+                print(f"  skip 串口 poweroff: {exc}")
+    if not delivered:
+        if _port_owned_by(MONITOR_PORT, own, "监视器"):
+            _monitor_powerdown()
+
+
+def _kill_verified(own):
+    rec = procutil.read_pid_record(PID_FILE)
+    if rec is None or rec.pid != own or not procutil.pid_matches(rec):
+        print(f"  stale: qemu.pid pid {own} 创建时间不符，不结束进程")
+        return False
+    kill_pid(own, force=True)
+    return True
+
+
+def _down_by_pid(pid, yes):
+    image, path = procutil.process_image(pid)
+    if not (image or "").lower().startswith("qemu-system-aarch64"):
+        print(f"拒绝：pid {pid} 的映像名是 {image or '未知'}，"
+              "不是 qemu-system-aarch64*")
+        return 2
+    print(f"将结束进程 pid {pid}：{path or image}")
+    if not yes:
+        print("未加 --yes，不结束进程")
+        return 1
+    kill_pid(pid, force=True)
+    rec = procutil.read_pid_record(PID_FILE)
+    if rec is not None and rec.pid == pid:
+        procutil.remove_pid_record(PID_FILE)
+    _stop_helpers()
+    print(f"VM stopped (pid {pid})")
+    return 0
+
+
 def cmd_down(args):
-    pid = read_pid()
-    if not vm_running():
+    pid_opt = getattr(args, "pid", None)
+    if pid_opt is not None:
+        return _down_by_pid(int(pid_opt), bool(getattr(args, "yes", False)))
+    own = own_qemu_pid()
+    if own is None:
         if os.path.exists(PID_FILE):
-            os.remove(PID_FILE)
+            rec = procutil.read_pid_record(PID_FILE)
+            if (rec is not None and procutil.pid_alive(rec.pid)
+                    and not procutil.pid_matches(rec)):
+                print(f"  stale: qemu.pid pid {rec.pid} 创建时间不符，"
+                      "视为残留，未结束进程")
+            procutil.remove_pid_record(PID_FILE)
+        foreign = foreign_qemus()
+        if foreign:
+            print("VM is not running")
+            for item in foreign:
+                print(f"  foreign: pid {item.pid} {item.path or item.image}")
+            print("  已忽略外来 QEMU 进程，不结束它们")
+            return 0
         _stop_helpers()
         print("VM is not running")
         return 0
@@ -1757,31 +1974,37 @@ def cmd_down(args):
         print("force: killing qemu without asking the guest to power off ...")
     else:
         print("asking the guest to power off ...")
-        guest_run("poweroff", timeout=8)
+        _graceful_poweroff(own)
         for _ in range(15):
-            if not vm_running():
+            if own_qemu_pid() != own:
                 break
             time.sleep(1)
-    if vm_running():
+    if own_qemu_pid() == own:
         print("guest did not stop; killing qemu")
-        for p in qemu_pids():
-            kill_pid(p, force=True)
-    if os.path.exists(PID_FILE):
-        os.remove(PID_FILE)
+        _kill_verified(own)
+    procutil.remove_pid_record(PID_FILE)
     _stop_helpers()
     print("VM stopped")
     return 0
 
 
 def cmd_status(args):
-    pid = read_pid()
-    pids = qemu_pids()
-    if pids:
-        shown = pid if pid in pids else pids[0]
-        extra = "" if len(pids) == 1 else f" (+{len(pids) - 1} more)"
-        print(f"VM:      running (pid {shown}{extra})")
+    own = own_qemu_pid()
+    foreign = foreign_qemus()
+    if own:
+        print(f"VM:      running (pid {own})")
     else:
         print("VM:      stopped")
+    for item in foreign:
+        print(f"foreign: pid {item.pid} {item.path or item.image}")
+    if not own:
+        snap = procutil.listeners([port for _label, port in PROJECT_PORTS])
+        if snap is not None:
+            for label, port in PROJECT_PORTS:
+                for owner in snap.get(port, []):
+                    print(f"port:    127.0.0.1:{port} 被占用（pid {owner.pid}，"
+                          f"{owner.program}）—— 占用本项目端口但未被记录")
+    pids = [own] if own else []
     print(f"ssh:     127.0.0.1:{SSH_PORT}  {'open' if port_open(SSH_PORT) else 'closed'}")
     print(f"adb:     127.0.0.1:{ADB_HOST_PORT}  "
           f"{'open' if port_open(ADB_HOST_PORT) else 'closed'}")
@@ -1790,8 +2013,12 @@ def cmd_status(args):
     print(f"bt:      127.0.0.1:{BT_PORT}  "
           f"{'open' if port_open(BT_PORT) else 'closed'}")
     cpid = console_pid()
+    try:
+        console_rel = os.path.relpath(CONSOLE_PID_FILE, ROOT)
+    except ValueError:
+        console_rel = CONSOLE_PID_FILE
     print(f"console: {'running (pid %d)' % cpid if cpid else 'not running'}"
-          f"   [{os.path.relpath(CONSOLE_PID_FILE, ROOT)}]"
+          f"   [{console_rel}]"
           f"  (QMP {QMP_PORT} 的归属，见 `dpctl status` 与空态 #4)")
     # VNC 单开一行、**不复用 console 那行**（决策 #72 / 千问的硬要求）：复用会让
     # 空态 #4b 的"谁在占画面"读错。只在 `--display vnc` 起机时才有 open。
@@ -1918,7 +2145,7 @@ def cmd_sysinfo(args):
 
 
 def set_console_title(title):
-    """设置当前控制台窗口标题：Windows 用 SetConsoleTitleW，其它平台发 ANSI OSC 0。"""
+    """设置当前控制台窗口标题：Windows 用 SetConsoleTitleW，其它平台仅 TTY 发 ANSI OSC 0。"""
     if is_windows():
         try:
             import ctypes
@@ -1927,6 +2154,9 @@ def set_console_title(title):
             pass
         return
     try:
+        isatty = getattr(sys.stdout, "isatty", None)
+        if not callable(isatty) or not isatty():
+            return
         sys.stdout.write(f"\x1b]0;{title}\x07")
         sys.stdout.flush()
     except Exception:
@@ -1940,6 +2170,7 @@ def shell_title():
 
 def cmd_shell(args):
     set_console_title(shell_title())
+    guest_endpoint_check("ssh")
     if not port_open(SSH_PORT):
         print("ssh port is not open; is the VM running? (dpctl up)")
         return 1
@@ -1995,6 +2226,7 @@ def push_file(local, dest):
     """
     if not os.path.exists(local):
         return 1, f"no such file: {local}"
+    guest_endpoint_check("ssh")
     parent = posixpath.dirname(dest) or "/"
     # 目录先建好：sftp 的 put 不会自己建目录；`mkdir -p` 的参数用单引号转义（空格安全）
     guest_run(f"mkdir -p {_shq(parent)}", timeout=20)
@@ -2018,6 +2250,7 @@ def get_file(remote, local):
     控制台此前**只能传进去、不能掏出来**（`harness.py` 只有 `put`）—— 而包 README 里
     最高频的动作恰恰是掏（`dpctl get /usr/lib/libydhal_devices.so`、取 `corefile`）。
     """
+    guest_endpoint_check("ssh")
     parent = os.path.dirname(os.path.abspath(local))
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -2841,6 +3074,10 @@ def main():
     p = sub.add_parser("down", help="stop the VM")
     p.add_argument("--force", action="store_true",
                    help="立即断电：不请 guest 关机，直接收 QEMU 进程（决策 #71）")
+    p.add_argument("--pid", type=int, metavar="N",
+                   help="手动清理指定 QEMU pid（仅映像名 qemu-system-aarch64* 允许）")
+    p.add_argument("--yes", action="store_true",
+                   help="配合 --pid N：确认结束该进程")
     p.set_defaults(func=cmd_down)
 
     p = sub.add_parser("status", help="show VM / port / adb state")
@@ -2952,7 +3189,11 @@ def main():
     p.set_defaults(func=cmd_tap)
 
     args = ap.parse_args()
-    return args.func(args)
+    try:
+        return args.func(args)
+    except ForeignEndpoint as exc:
+        print(f"dpctl: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

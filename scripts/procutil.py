@@ -6,13 +6,25 @@
 from __future__ import annotations
 
 import csv
+import json
 import locale
+import logging
 import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from typing import Optional
+
+log = logging.getLogger("procutil")
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VM_DIR = os.path.join(ROOT, "vm")
+QEMU_PID_FILE = os.path.join(VM_DIR, "qemu.pid")
+
+_PROCESS_TABLE = None
+_WARNED_META = set()
 
 
 @dataclass(frozen=True)
@@ -426,3 +438,357 @@ def port_owner(port: int):
     if snap is None:
         return None
     return snap.get(port, [])
+
+
+# --------------------------------------------------------------------------- #
+# T3.3：pid 旁路、创建时间、进程表与"本项目的 QEMU"
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class PidRecord:
+    pid: int
+    ctime: Optional[str] = None
+    image: Optional[str] = None
+    started_at: Optional[float] = None
+    meta_ok: bool = False
+
+
+@dataclass(frozen=True)
+class ProcInfo:
+    pid: int
+    image: str
+    path: Optional[str] = None
+
+
+_WIN_API = None
+
+
+def _win_api():
+    global _WIN_API
+    if _WIN_API is None:
+        import ctypes
+        from ctypes import wintypes
+
+        class FILETIME(ctypes.Structure):
+            _fields_ = [("dwLowDateTime", wintypes.DWORD),
+                        ("dwHighDateTime", wintypes.DWORD)]
+
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        P = ctypes.POINTER
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.GetExitCodeProcess.restype = wintypes.BOOL
+        k.GetExitCodeProcess.argtypes = [wintypes.HANDLE, P(wintypes.DWORD)]
+        k.GetProcessTimes.restype = wintypes.BOOL
+        k.GetProcessTimes.argtypes = [wintypes.HANDLE, P(FILETIME),
+                                      P(FILETIME), P(FILETIME), P(FILETIME)]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        _WIN_API = (ctypes, wintypes, k, FILETIME)
+    return _WIN_API
+
+
+def pid_alive(pid) -> bool:
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            ctypes, wintypes, k, _ft = _win_api()
+            h = k.OpenProcess(0x1000, False, pid)
+            if not h:
+                return ctypes.get_last_error() == 5
+            try:
+                code = wintypes.DWORD()
+                if not k.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return True
+                return code.value == 259
+            finally:
+                k.CloseHandle(h)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _win_process_ctime(pid: int) -> Optional[str]:
+    try:
+        ctypes, wintypes, k, FILETIME = _win_api()
+        h = k.OpenProcess(0x1000, False, int(pid))
+        if not h:
+            return None
+        try:
+            c, e, kt, ut = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+            if not k.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e),
+                                     ctypes.byref(kt), ctypes.byref(ut)):
+                return None
+            val = (c.dwHighDateTime << 32) | c.dwLowDateTime
+            return f"win:{val}"
+        finally:
+            k.CloseHandle(h)
+    except Exception:
+        return None
+
+
+def _parse_proc_stat_starttime(text: str) -> Optional[str]:
+    idx = text.rfind(")")
+    if idx < 0:
+        return None
+    rest = text[idx + 1:].split()
+    if len(rest) <= 19:
+        return None
+    return rest[19]
+
+
+def _linux_process_ctime(pid: int) -> Optional[str]:
+    try:
+        with open(f"/proc/{int(pid)}/stat", encoding="utf-8",
+                  errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    ticks = _parse_proc_stat_starttime(text)
+    if ticks is None:
+        return None
+    boot = ""
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as fh:
+            boot = fh.read().strip().replace("-", "")[:8]
+    except OSError:
+        pass
+    return f"linux:{boot}:{ticks}" if boot else f"linux:{ticks}"
+
+
+def process_ctime(pid) -> Optional[str]:
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if os.name == "nt":
+        return _win_process_ctime(pid)
+    return _linux_process_ctime(pid)
+
+
+def _linux_image_name(pid: int) -> Optional[str]:
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as fh:
+            raw = fh.read().split(b"\0")[0].decode("utf-8", "replace")
+        if raw:
+            return os.path.basename(raw)
+    except OSError:
+        pass
+    try:
+        with open(f"/proc/{int(pid)}/comm", encoding="utf-8",
+                  errors="replace") as fh:
+            return fh.read().strip() or None
+    except OSError:
+        return None
+
+
+def process_image(pid) -> tuple:
+    """返回 (映像名, 完整路径或 None)。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None, None
+    if os.name == "nt":
+        path = _win_process_path(pid)
+        image = os.path.basename(path) if path else _win_tasklist_image(pid)
+        return image, path
+    path = _linux_process_path(pid)
+    image = os.path.basename(path) if path else _linux_image_name(pid)
+    return image, path
+
+
+def _default_process_table():
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class PROCESSENTRY32W(ctypes.Structure):
+                _fields_ = [("dwSize", wintypes.DWORD),
+                            ("cntUsage", wintypes.DWORD),
+                            ("th32ProcessID", wintypes.DWORD),
+                            ("th32DefaultHeapID", ctypes.c_size_t),
+                            ("th32ModuleID", wintypes.DWORD),
+                            ("cntThreads", wintypes.DWORD),
+                            ("th32ParentProcessID", wintypes.DWORD),
+                            ("pcPriClassBase", ctypes.c_long),
+                            ("dwFlags", wintypes.DWORD),
+                            ("szExeFile", ctypes.c_wchar * 260)]
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+            k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+            k.Process32FirstW.restype = wintypes.BOOL
+            k.Process32FirstW.argtypes = [
+                wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+            k.Process32NextW.restype = wintypes.BOOL
+            k.Process32NextW.argtypes = [
+                wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+            k.CloseHandle.argtypes = [wintypes.HANDLE]
+            invalid = ctypes.c_size_t(-1).value
+            snap = k.CreateToolhelp32Snapshot(0x2, 0)
+            if not snap or snap == invalid:
+                return []
+            out = []
+            try:
+                e = PROCESSENTRY32W()
+                e.dwSize = ctypes.sizeof(e)
+                ok = k.Process32FirstW(snap, ctypes.byref(e))
+                while ok:
+                    out.append((int(e.th32ProcessID), e.szExeFile))
+                    ok = k.Process32NextW(snap, ctypes.byref(e))
+            finally:
+                k.CloseHandle(snap)
+            return out
+        except Exception:
+            return []
+    out = []
+    if os.path.isdir("/proc"):
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return []
+        for name in names:
+            if not name.isdigit():
+                continue
+            image = _linux_image_name(int(name))
+            if image:
+                out.append((int(name), image))
+    return out
+
+
+def set_process_table(table) -> None:
+    """注入假进程表（测试用）；传 None 恢复真实快照。"""
+    global _PROCESS_TABLE
+    _PROCESS_TABLE = table
+
+
+def list_processes(prefix: str = "", *, table=None) -> list:
+    fn = table or _PROCESS_TABLE or _default_process_table
+    try:
+        rows = fn()
+    except Exception:
+        return []
+    low = str(prefix or "").lower()
+    out = []
+    for row in rows:
+        try:
+            pid, image = row[0], row[1]
+        except (TypeError, IndexError):
+            continue
+        if low and not str(image).lower().startswith(low):
+            continue
+        out.append(ProcInfo(int(pid), str(image)))
+    return out
+
+
+def meta_path(pid_file) -> str:
+    return str(pid_file) + ".meta"
+
+
+def write_pid_record(pid_file, pid, *, ctime=None, image=None,
+                     started_at=None) -> None:
+    """写 pid 文件（仍是一行 pid）与 <名>.meta 旁路（JSON）。"""
+    pid = int(pid)
+    with open(pid_file, "w") as fh:
+        fh.write(str(pid))
+    if ctime is None:
+        ctime = process_ctime(pid)
+    if image is None:
+        try:
+            image = process_image(pid)[0]
+        except Exception:
+            image = None
+    if started_at is None:
+        started_at = time.time()
+    meta = {"pid": pid, "ctime": ctime, "image": image,
+            "started_at": started_at}
+    try:
+        with open(meta_path(pid_file), "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, ensure_ascii=False)
+        _WARNED_META.discard(meta_path(pid_file))
+    except OSError:
+        pass
+
+
+def remove_pid_record(pid_file) -> None:
+    for path in (pid_file, meta_path(pid_file)):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    _WARNED_META.discard(meta_path(pid_file))
+
+
+def read_pid_record(pid_file) -> Optional[PidRecord]:
+    try:
+        with open(pid_file) as fh:
+            pid = int(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+    ctime = image = started_at = None
+    meta_ok = False
+    mp = meta_path(pid_file)
+    try:
+        with open(mp, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict) or int(data.get("pid")) != pid:
+            raise ValueError("pid mismatch")
+        ctime = data.get("ctime")
+        image = data.get("image")
+        started_at = data.get("started_at")
+        meta_ok = True
+    except (OSError, ValueError, TypeError):
+        if mp not in _WARNED_META:
+            _WARNED_META.add(mp)
+            log.warning("pid 旁路 %s 缺失或损坏，退化为只比 pid", mp)
+    return PidRecord(pid, ctime, image, started_at, meta_ok)
+
+
+def pid_matches(record) -> bool:
+    if record is None:
+        return False
+    if not pid_alive(record.pid):
+        return False
+    if not record.ctime:
+        log.warning("pid %s 没有创建时间记录，退化为只比 pid", record.pid)
+        return True
+    cur = process_ctime(record.pid)
+    if cur is None:
+        log.warning("取不到 pid %s 的创建时间，退化为只比 pid", record.pid)
+        return True
+    return cur == record.ctime
+
+
+def own_qemu_pid(pid_file=None) -> Optional[int]:
+    """本工作树 qemu.pid 记录的 pid，存活且创建时间一致；否则 None。"""
+    path = pid_file or QEMU_PID_FILE
+    rec = read_pid_record(path)
+    if rec is None:
+        return None
+    return rec.pid if pid_matches(rec) else None
+
+
+def foreign_qemus(pid_file=None) -> list:
+    """所有映像名为 qemu-system-aarch64* 但不是本项目已验证 pid 的进程。"""
+    own = own_qemu_pid(pid_file)
+    out = []
+    for item in list_processes("qemu-system-aarch64"):
+        if item.pid == own:
+            continue
+        try:
+            _img, path = process_image(item.pid)
+        except Exception:
+            path = None
+        out.append(ProcInfo(item.pid, item.image, path or item.image))
+    return out

@@ -80,6 +80,7 @@ class StatusInput:
     crop: dict = field(default_factory=dict)
     crop_valid: bool = True
     crop_reason: str = ""
+    foreign_qemu: tuple = ()
 
 class StatusBadge(QWidget):
     """U4b 1.3：圆点 + 文字。颜色只做辅助，文字必须保留。"""
@@ -188,8 +189,14 @@ def status_items(inp: StatusInput) -> list:
                       "ok" if inp.pack else "unknown",
                       inp.runtime or "-", 0))
 
+    foreign_tip = ""
+    if inp.foreign_qemu:
+        pids = ", ".join(str(x[0] if isinstance(x, (tuple, list)) else x)
+                         for x in inp.foreign_qemu)
+        foreign_tip = T.status_foreign_qemu_tip(len(inp.foreign_qemu), pids)
     if inp.view == R.VIEW_VM_DOWN:
-        items.append(Item("left", "vm", T.STATUS_VM_STOPPED_STATE, "none", "", 0))
+        items.append(Item("left", "vm", T.STATUS_VM_STOPPED_STATE, "none",
+                          foreign_tip, 0))
     elif inp.view == R.VIEW_BOOTING:
         items.append(Item("left", "vm", T.status_vm_starting_line(inp.waited_text),
                           "none", "", 0))
@@ -199,7 +206,8 @@ def status_items(inp: StatusInput) -> list:
                           T.status_vm_running_line(inp.uptime_token),
                           "ok" if known else "unknown", "", 0))
     else:
-        items.append(Item("left", "vm", T.STATUS_VM_STOPPED_STATE, "none", "", 0))
+        items.append(Item("left", "vm", T.STATUS_VM_STOPPED_STATE, "none",
+                          foreign_tip, 0))
 
     if inp.view == R.VIEW_QMP_BUSY:
         items.append(Item("right", "frame_occupied",
@@ -356,11 +364,19 @@ class StatusMixin:
         gw, gh = self.canvas.guest_size
         crop = self.cfg.get("display.crop") or {}
         crect = crop_rect(crop, gw or 1, gh or 1)
+        running = harness.vm_running()
+        foreign = ()
+        if not running:
+            try:
+                foreign = tuple((f.pid, f.path or f.image)
+                                for f in harness.foreign_qemus())
+            except Exception:
+                foreign = ()
         return StatusInput(
             pack=self.pack or "",
             runtime=(entry or {}).get("runtime") or "",
             pstate=harness.packs_state(),
-            vm_running=harness.vm_running(),
+            vm_running=running,
             view=dec.view,
             has_frame=self.canvas.has_frame,
             frame_w=cw, frame_h=ch, panel_w=pw, panel_h=ph,
@@ -372,7 +388,8 @@ class StatusMixin:
             waited_text=waited,
             rate_text=self.lbl_rate.text(),
             full_w=gw, full_h=gh,
-            crop=crop, crop_valid=crect.valid, crop_reason=crect.reason)
+            crop=crop, crop_valid=crect.valid, crop_reason=crect.reason,
+            foreign_qemu=foreign)
 
     def _reset_badges(self) -> None:
         """U4e A2：徽标**复用**，只改文本/状态/可见性，不再每次刷新 new 一批。
@@ -669,6 +686,15 @@ class StatusMixin:
             # 那一格写成"未知"就完事了，但**为什么未知**得有个出口（§7 禁第 2 条）。
             # 命令进提示行是允许的（§7 禁第 3 条只禁正文）。
             tip = (T.STATUS_UPTIME_MISSING_LOG)
+        if not harness.vm_running():
+            try:
+                foreign = harness.foreign_qemus()
+            except Exception:
+                foreign = []
+            if foreign:
+                ftip = T.status_foreign_qemu_tip(
+                    len(foreign), ", ".join(str(f.pid) for f in foreign))
+                tip = (tip + "\n" + ftip) if tip else ftip
         self.lbl_status.setToolTip(tip)
 
         if dec.view == R.VIEW_QMP_BUSY:

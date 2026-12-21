@@ -142,9 +142,10 @@ class PanelBase(WindowTestBase):
         self.factory = factory
 
     def make_panel(self, *, cfg=None, pack="p5", show=True, factory=None,
-                   reachable=True):
+                   reachable=True, clock=None):
         panel = TerminalPanel(cfg=cfg or _Cfg(), pack_getter=lambda: pack,
-                              session_factory=factory or self.factory)
+                              session_factory=factory or self.factory,
+                              clock=clock)
         if reachable:
             panel._reachable = lambda: True
         host = QWidget()
@@ -235,7 +236,21 @@ class TestPanelStateMachine(PanelBase):
         self.assertTrue(panel._retry_timer.isActive(), "面板可见后才开始自动连接")
 
     def test_failure_kinds_map_to_copy_and_transient_retry(self):
-        for kind in ("not_running", "timeout", "auth", "host_key", "other"):
+        # C5：not_running 在启动期 <120 秒转为等待（不显示失败横幅）；
+        # 其余失败类别仍立即进入失败横幅。
+        panel = self.make_panel(factory=lambda: FailingSession(
+            "not_running", "raw not_running detail"))
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+            panel._retry_timer.stop()
+            panel._on_retry_timer()
+            self.assertTrue(_wait_until(self.app, lambda: panel._boot_waiting))
+        self.assertEqual(panel.state, "connecting")
+        self.assertEqual(panel.failure_kind, "not_running")
+        self.assertFalse(panel.banner.isVisible())
+        self.assertTrue(panel.status_label.text().startswith("客机启动中"))
+        self.assertTrue(panel._retry_timer.isActive(), "瞬时失败按退避重试")
+        for kind in ("timeout", "auth", "host_key", "other"):
             with self.subTest(kind=kind):
                 def factory(kind=kind):
                     session = FailingSession(kind, f"raw {kind} detail")
@@ -255,7 +270,7 @@ class TestPanelStateMachine(PanelBase):
                 self.assertEqual(panel.banner_label.toolTip(), f"raw {kind} detail")
                 self.assertTrue(panel.banner.isVisible())
                 self.assertTrue(panel.reconnect_btn.isEnabled())
-                if kind in ("not_running", "timeout"):
+                if kind == "timeout":
                     self.assertTrue(panel._retry_timer.isActive(),
                                     "瞬时失败按退避重试")
                 else:
@@ -431,8 +446,10 @@ class TestReachabilityNonBlocking(PanelBase):
                             f"GUI 线程被 _begin_connect 阻塞 {elapsed_ms:.1f} ms")
             self.assertEqual(panel.state, "connecting")
             self.assertTrue(_wait_until(self.app,
-                                        lambda: panel.state == "failed", 6000),
-                            "不响应的 SSH 端口应在探测超时后判失败")
+                                        lambda: panel._boot_waiting, 6000),
+                            "不响应的 SSH 端口应判为未就绪并进入启动等待")
+        self.assertEqual(panel.state, "connecting")
+        self.assertFalse(panel.banner.isVisible(), "启动期 <120 秒不显示失败横幅")
         self.assertEqual(panel.failure_kind, "not_running")
         self.assertEqual(self.sessions, [], "banner 未就绪不得创建会话")
 
@@ -561,10 +578,29 @@ class TestPortConflict(PanelBase):
     def test_no_owner_with_vm_running_treated_as_not_ready_and_retries(self):
         self._owners = []
         panel = self.make_panel()
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+            panel._retry_timer.stop()
+            panel._on_retry_timer()
+            self.assertTrue(_wait_until(self.app, lambda: panel._boot_waiting))
+        self.assertEqual(panel.state, "connecting", "启动期 <120 秒不显示失败")
+        self.assertEqual(panel.failure_kind, "not_running")
+        self.assertFalse(panel.banner.isVisible())
+        self.assertTrue(panel.status_label.text().startswith("客机启动中"))
+        self.assertTrue(panel._retry_timer.isActive(), "无监听者按未就绪退避重试")
+        self.assertEqual(self.sessions, [])
+
+    def test_foreign_qemu_owner_uses_distinct_copy(self):
+        self._owners = [harness.PortOwner(
+            9999, r"C:\qemu\qemu-system-aarch64.exe")]
+        panel = self.make_panel()
         self.assertTrue(self._connect(panel))
         self.assertEqual(panel.state, "failed")
-        self.assertEqual(panel.failure_kind, "not_running")
-        self.assertTrue(panel._retry_timer.isActive(), "无监听者按未就绪退避重试")
+        self.assertEqual(panel.failure_kind, "port_conflict")
+        self.assertEqual(
+            panel.banner_label.text(),
+            T.status_term_port_conflict_foreign_qemu(2222, 9999))
+        self.assertIn("不是由本项目启动的 QEMU", panel.banner_label.text())
         self.assertEqual(self.sessions, [])
 
     def test_unknown_owner_continues_and_sets_info_bar_tooltip(self):
@@ -598,6 +634,44 @@ class TestPortConflict(PanelBase):
         self.assertEqual(err.kind, "port_conflict")
         with self.assertRaises(ValueError):
             SE("bogus", "x")
+
+
+class TestBootWait(PanelBase):
+    """C5：客机启动期（not_running 且距建连开始 <120 秒）不显示失败横幅。"""
+
+    def test_waiting_text_and_120s_threshold_with_injected_clock(self):
+        self._owners = []
+        self.now = [0.0]
+        panel = self.make_panel(clock=lambda: self.now[0])
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel._begin_connect()
+            self.assertTrue(_wait_until(self.app, lambda: panel._boot_waiting))
+            self.assertEqual(panel.state, "connecting")
+            self.assertFalse(panel.banner.isVisible())
+            self.assertEqual(panel.status_label.text(),
+                             T.status_term_boot_waiting(0))
+            self.now[0] = 37.0
+            panel._apply_state()
+            self.assertEqual(panel.status_label.text(),
+                             T.status_term_boot_waiting(37))
+            panel._retry_timer.stop()
+            self.now[0] = 121.0
+            panel._begin_connect()
+            self.assertTrue(_wait_until(
+                self.app, lambda: panel.state == "failed"))
+        self.assertTrue(panel.banner.isVisible(), "到 120 秒仍未就绪才转失败横幅")
+        self.assertEqual(panel.failure_kind, "not_running")
+        self.assertEqual(panel.status_label.text(), T.STATUS_TERM_FAILED_STATE)
+        self.assertEqual(self.sessions, [])
+
+    def test_non_not_running_failure_is_immediate(self):
+        panel = self.make_panel()
+        panel._vm_running = True
+        panel._connect_started_at = panel._clock()
+        panel._set_state("connecting")
+        panel._on_failed_gui(panel._gen, "other", "boom")
+        self.assertEqual(panel.state, "failed")
+        self.assertTrue(panel.banner.isVisible())
 
 
 class TestDpctlJobCancel(unittest.TestCase):

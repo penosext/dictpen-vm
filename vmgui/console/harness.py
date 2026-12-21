@@ -38,7 +38,7 @@ from procutil import (  # noqa: E402
     _win_endpoint_is_listen, parse_netstat, _ss_endpoint_is_listen,
     parse_ss, parse_proc_net_tcp, _win_tasklist_image, _win_full_image_path,
     _linux_process_path, _linux_pids_for_inodes, _linux_port_owner,
-    listeners, port_owner,
+    listeners, port_owner, process_image,
 )
 
 log = vlog.get("console")
@@ -255,37 +255,45 @@ def _win_process_path(pid: int) -> Optional[str]:
 
 
 def own_qemu_pid() -> Optional[int]:
-    """本项目记录的 QEMU pid（vm/qemu.pid，且仍存活）；没有则 None。"""
+    """本项目记录的 QEMU pid（vm/qemu.pid + 创建时间核对）；没有则 None。"""
     try:
-        pid = DPCTL.read_pid()
-        if pid and DPCTL.pid_alive(pid):
-            return int(pid)
+        return procutil.own_qemu_pid(DPCTL.PID_FILE)
     except Exception:
-        pass
-    return None
+        return None
 
 
-PREFLIGHT_PORTS = (("SSH", DPCTL.SSH_PORT), ("QMP", DPCTL.QMP_PORT),
-                   ("串口", DPCTL.SERIAL_PORT))
+def foreign_qemus() -> list:
+    """映像名为 qemu-system-aarch64* 但不属于本项目的进程（ProcInfo）。"""
+    try:
+        return procutil.foreign_qemus(DPCTL.PID_FILE)
+    except Exception:
+        return []
+
+
+PREFLIGHT_PORTS = (("SSH", DPCTL.SSH_PORT), ("串口", DPCTL.SERIAL_PORT),
+                   ("监视器", DPCTL.MONITOR_PORT), ("QMP", DPCTL.QMP_PORT),
+                   ("蓝牙", DPCTL.BT_PORT), ("VNC", DPCTL.VNC_PORT),
+                   ("ADB", DPCTL.ADB_HOST_PORT))
 
 
 def preflight_start() -> tuple[bool, str]:
-    """启动前端口预检（只看监听表，不结束任何进程）。
+    """启动前端口预检（一次 listeners 快照，只看监听表，不结束任何进程）。
 
     * 任一端口被非本项目 QEMU 占用 → 拦截，提示端口/pid/程序名与下一步；
-    * 被本项目 QEMU（vm/qemu.pid 存活）占用 → 拦截，提示用「关机」或「立即断电」；
+    * 被本项目 QEMU（vm/qemu.pid + 创建时间核对）占用 → 拦截，提示用「关机」或「立即断电」；
     * 无监听者 → 放行；
-    * port_owner 返回 None（无法判断）→ 放行并写日志。
+    * listeners 返回 None（无法判断）→ 逐端口警告并放行。
     """
     own = own_qemu_pid()
+    snap = listeners([port for _label, port in PREFLIGHT_PORTS])
+    if snap is None:
+        for label, port in PREFLIGHT_PORTS:
+            log.warning("启动预检：无法判断 %s 端口 %s 的归属，已放行", label, port)
+        return True, ""
     conflicts = []
     own_hits = []
     for label, port in PREFLIGHT_PORTS:
-        owners = port_owner(port)
-        if owners is None:
-            log.warning("启动预检：无法判断 %s 端口 %s 的归属，已放行", label, port)
-            continue
-        for owner in owners:
+        for owner in snap.get(port, []):
             if own is not None and owner.pid == own:
                 own_hits.append((label, port, owner))
             else:
@@ -470,14 +478,13 @@ def crop_for(pack: Optional[str]) -> dict:
 # --------------------------------------------------------------------------- #
 def claim_console_pid() -> None:
     os.makedirs(VM, exist_ok=True)
-    with open(CONSOLE_PID_FILE, "w") as f:
-        f.write(str(os.getpid()))
+    procutil.write_pid_record(CONSOLE_PID_FILE, os.getpid())
 
 
 def release_console_pid() -> None:
     try:
         if DPCTL.console_pid() == os.getpid():
-            os.remove(CONSOLE_PID_FILE)
+            procutil.remove_pid_record(CONSOLE_PID_FILE)
     except OSError:
         pass
 
@@ -1130,6 +1137,7 @@ def make_bundle(pack: Optional[str], dest_dir: Optional[str] = None, *,
 def probe_transport(cmd: str, timeout: int = 20) -> tuple[int, str, str]:
     if not vm_running():
         return 1, "VM is not running", "none"
+    DPCTL.guest_endpoint_check("ssh")
     try:
         p = subprocess.run(DPCTL.ssh_base() + [cmd], capture_output=True, timeout=timeout)
         err = p.stderr.decode("utf-8", "replace")

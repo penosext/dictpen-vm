@@ -50,6 +50,7 @@ python scripts/dpctl.py up --mode bwrap --pack s6pro --amr packs/s6pro/patches/p
 - [使用手册](docs/使用手册.md) · [固件包开发教程](docs/固件包开发教程.md) · [插件模型](docs/插件模型.md)
 - [界面设计](docs/界面设计.md) · [界面文案规范](docs/界面文案规范.md)
 - [固件能力盘点](docs/固件能力盘点.md) · [原 README 的技术记录](https://github.com/penosext/dictpen-vm/blob/b7c7cf5022110dbf537e9617fe58b60321ac0060/README.md)
+- [多项目同机使用（端口隔离与状态目录隔离）](docs/多项目同机使用.md)
 
 ## 已知问题排查
 

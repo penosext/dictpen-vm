@@ -54,6 +54,7 @@ ENV = {
     "pid": 1234,
     "program": "python.exe",
     "port_label": "SSH",
+    "pids": "1234, 5678",
 }
 
 

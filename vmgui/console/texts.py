@@ -1246,3 +1246,19 @@ def status_start_own_vm_running(port_label, port, pid):
     """启动前预检：port_label 为端口类别，port 为端口，pid 为占用者。"""
     return (f'启动前检查：{port_label} 端口 {port} 正被本项目的虚拟机占用'
             f'（pid {pid}）。请使用「关机」或「立即断电」，然后再启动。')
+
+
+def status_term_port_conflict_foreign_qemu(port, pid):
+    """终端面板外来 QEMU 冲突：port 为端口，pid 为占用 QEMU。"""
+    return (f'有不是由本项目启动的 QEMU 占用了 SSH 端口 {port}（pid {pid}）。'
+            f'本固件包的虚拟机无法使用它；先关闭那个 QEMU，或改用其他端口。')
+
+
+def status_term_boot_waiting(seconds):
+    """客机启动等待：seconds 为已等秒数。"""
+    return f'客机启动中，等待 SSH 就绪（已等 {seconds} 秒）'
+
+
+def status_foreign_qemu_tip(n, pids):
+    """外来 QEMU 提示：n 为个数，pids 为 pid 列表文本。"""
+    return f'另有 {n} 个不属于本项目的 QEMU 进程（pid {pids}），已忽略；关机不会影响它们。'

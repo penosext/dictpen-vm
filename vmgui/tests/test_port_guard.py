@@ -183,8 +183,8 @@ class TestPortOwner(unittest.TestCase):
 class TestPreflightStart(unittest.TestCase):
     def _ports(self, mapping):
         return mock.patch.object(
-            harness, "port_owner",
-            side_effect=lambda port: mapping.get(port, []))
+            harness, "listeners",
+            side_effect=lambda ports: {p: mapping.get(p, []) for p in ports})
 
     def test_conflict_blocks_start_without_calling_dpctl_up(self):
         mapping = {harness.DPCTL.SSH_PORT: [
@@ -229,10 +229,7 @@ class TestPreflightStart(unittest.TestCase):
             timeout=600)
 
     def test_unknown_owner_allows_and_logs_warning(self):
-        mapping = {port: None for port in (
-            harness.DPCTL.SSH_PORT, harness.DPCTL.QMP_PORT,
-            harness.DPCTL.SERIAL_PORT)}
-        with self._ports(mapping), \
+        with mock.patch.object(harness, "listeners", return_value=None), \
                 mock.patch.object(harness, "own_qemu_pid", return_value=None), \
                 mock.patch.object(harness.log, "warning") as warn, \
                 mock.patch.object(harness, "run_dpctl",
@@ -240,7 +237,7 @@ class TestPreflightStart(unittest.TestCase):
             rc, out = harness.start_vm("p5")
         self.assertEqual(rc, 0)
         run.assert_called_once()
-        self.assertEqual(warn.call_count, 3)
+        self.assertEqual(warn.call_count, len(harness.PREFLIGHT_PORTS))
         self.assertIn("无法判断", warn.call_args.args[0])
 
     def test_fast_start_also_preflighted(self):
@@ -258,10 +255,11 @@ class TestPreflightStart(unittest.TestCase):
         calls = []
         phase = {"own": True}
 
-        def owner(port):
+        def owner(ports):
             if phase["own"]:
-                return [harness.PortOwner(4242, "qemu-system-aarch64.exe")]
-            return [harness.PortOwner(9999, "other.exe")]
+                return {p: [harness.PortOwner(4242, "qemu-system-aarch64.exe")]
+                        for p in ports}
+            return {p: [harness.PortOwner(9999, "other.exe")] for p in ports}
 
         def fake_run(args, timeout=600):
             calls.append(list(args))
@@ -269,7 +267,7 @@ class TestPreflightStart(unittest.TestCase):
                 phase["own"] = False
             return 0, ""
 
-        with mock.patch.object(harness, "port_owner", side_effect=owner), \
+        with mock.patch.object(harness, "listeners", side_effect=owner), \
                 mock.patch.object(harness, "own_qemu_pid", return_value=4242), \
                 mock.patch.object(harness, "run_dpctl", side_effect=fake_run):
             done = harness.restart_vm("p5")
@@ -292,10 +290,18 @@ class TestConsoleTitle(unittest.TestCase):
 
     def test_linux_branch_emits_ansi_title(self):
         buf = io.StringIO()
+        buf.isatty = lambda: True
         with mock.patch.object(self.d, "is_windows", return_value=False), \
                 mock.patch.object(self.d.sys, "stdout", buf):
             self.d.set_console_title("终端 · p5")
         self.assertEqual(buf.getvalue(), "\x1b]0;终端 · p5\x07")
+
+    def test_posix_non_tty_writes_nothing(self):
+        buf = io.StringIO()
+        with mock.patch.object(self.d, "is_windows", return_value=False), \
+                mock.patch.object(self.d.sys, "stdout", buf):
+            self.d.set_console_title("终端 · p5")
+        self.assertEqual(buf.getvalue(), "")
 
     def test_shell_title_uses_current_pack(self):
         with mock.patch.object(self.d, "current_pack_name", return_value="p5"):

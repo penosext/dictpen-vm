@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel,
@@ -36,6 +37,7 @@ RETRY_MAX_S = 120.0
 REACH_TIMEOUT = 2.0
 TRANSIENT_KINDS = ("not_running", "timeout")
 OVERFLOW_WIDTH = 560
+BOOT_GRACE_S = 120.0
 
 
 class TerminalWindow(QDialog):
@@ -66,13 +68,16 @@ class TerminalPanel(QWidget):
     _probe_note = Signal(int, str)
 
     def __init__(self, parent=None, *, cfg=None, pack_getter=None,
-                 session_factory=None) -> None:
+                 session_factory=None, clock=None) -> None:
         super().__init__(parent)
         self.setObjectName("terminalPanel")
         self.setMinimumHeight(120)
         self._cfg = cfg
         self._pack_getter = pack_getter or (lambda: harness.current_pack() or "")
         self._session_factory = session_factory or self._default_session
+        self._clock = clock or time.monotonic
+        self._connect_started_at = None
+        self._boot_waiting = False
         self.state = "no_vm"
         self.failure_kind = ""
         self.failure_detail = ""
@@ -211,7 +216,12 @@ class TerminalPanel(QWidget):
             "closed": T.STATUS_TERM_CLOSED_STATE,
             "failed": T.STATUS_TERM_FAILED_STATE,
         }
-        self.status_label.setText(texts.get(self.state, ""))
+        status_text = texts.get(self.state, "")
+        if self.state == "connecting" and self._boot_waiting:
+            started = self._connect_started_at
+            elapsed = int(max(0.0, self._clock() - started)) if started is not None else 0
+            status_text = T.status_term_boot_waiting(elapsed)
+        self.status_label.setText(status_text)
         self.dot.setProperty("state", self.state)
         style = self.dot.style()
         if style is not None:
@@ -267,6 +277,8 @@ class TerminalPanel(QWidget):
         self.refresh_pack()
         if not running:
             self._retry_timer.stop()
+            self._connect_started_at = None
+            self._boot_waiting = False
             if self.state == "connected":
                 self._gen += 1
                 self._teardown_session()
@@ -286,6 +298,8 @@ class TerminalPanel(QWidget):
         if self._shutting_down:
             return
         self.set_vm_running(harness.vm_running())
+        if self.state == "connecting" and self._boot_waiting:
+            self._apply_state()
 
     def _start_auto_connect(self) -> None:
         if self._shutting_down or self.state in ("connected", "connecting"):
@@ -327,6 +341,9 @@ class TerminalPanel(QWidget):
         self.failure_kind = ""
         self.failure_detail = ""
         self.failure_body = ""
+        if self._connect_started_at is None:
+            self._connect_started_at = self._clock()
+        self._boot_waiting = False
         self._set_state("connecting")
         # T3.1/T3.2：端口属主与 SSH 可达性探测都可能阻塞，一律放后台线程；
         # 结果经排队信号回 GUI 线程。会话只在探测通过后才创建（端口冲突时不建会话）。
@@ -342,6 +359,22 @@ class TerminalPanel(QWidget):
         except RuntimeError:
             pass
 
+    @staticmethod
+    def _owner_is_qemu(owner) -> bool:
+        path = getattr(owner, "path", None) or ""
+        image = os.path.basename(path.replace("\\", "/")).lower()
+        if image.startswith("qemu-system-aarch64"):
+            return True
+        if not path:
+            try:
+                proc_img, _ = harness.process_image(owner.pid)
+            except Exception:
+                proc_img = None
+            return bool(proc_img and os.path.basename(
+                proc_img.replace("\\", "/")).lower().startswith(
+                    "qemu-system-aarch64"))
+        return False
+
     def _probe_worker(self, gen: int) -> None:
         try:
             if not harness.vm_running():
@@ -356,10 +389,11 @@ class TerminalPanel(QWidget):
                 others = [o for o in owners if own is None or o.pid != own]
                 if others:
                     owner = others[0]
-                    raise SessionError(
-                        "port_conflict",
-                        T.status_term_port_conflict(port, owner.pid,
-                                                    owner.program))
+                    text = (T.status_term_port_conflict_foreign_qemu(
+                        port, owner.pid) if self._owner_is_qemu(owner)
+                        else T.status_term_port_conflict(
+                            port, owner.pid, owner.program))
+                    raise SessionError("port_conflict", text)
                 if not owners:
                     raise SessionError("not_running", "SSH 端口未就绪")
             if not self._reachable():
@@ -430,6 +464,8 @@ class TerminalPanel(QWidget):
         if gen != self._gen or self._shutting_down:
             return
         self._retry_index = 0
+        self._connect_started_at = None
+        self._boot_waiting = False
         self._set_state("connected")
         if self._ever_connected:
             self._feed_local(T.STATUS_TERM_RECONNECTED_LOG)
@@ -442,6 +478,17 @@ class TerminalPanel(QWidget):
         self.failure_detail = message
         self.failure_body = message if kind == "port_conflict" else ""
         self._teardown_session()
+        elapsed = (self._clock() - self._connect_started_at
+                   if self._connect_started_at is not None else 0.0)
+        if (kind == "not_running" and self._vm_running
+                and self._connect_started_at is not None
+                and elapsed < BOOT_GRACE_S):
+            self._boot_waiting = True
+            self._set_state("connecting")
+            if self._auto_connect_enabled() and self.isVisible():
+                self._schedule_retry()
+            return
+        self._boot_waiting = False
         self._set_state("failed")
         if (kind in TRANSIENT_KINDS and self._vm_running
                 and self._auto_connect_enabled() and self.isVisible()):
@@ -468,6 +515,8 @@ class TerminalPanel(QWidget):
     def reconnect(self) -> None:
         self._retry_timer.stop()
         self._retry_index = 0
+        self._connect_started_at = None
+        self._boot_waiting = False
         self._gen += 1
         self._teardown_session()
         if not harness.vm_running():
