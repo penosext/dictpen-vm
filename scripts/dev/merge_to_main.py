@@ -52,18 +52,36 @@ def main(argv=None) -> int:
         _say(status.stdout.rstrip())
         return 1
 
-    anc = _git(["merge-base", "--is-ancestor", tracking, "HEAD"])
+    # T4.2：fetch 之后**只解析一次** HEAD，后面祖先检查、提交列表、确认串、
+    # 推送与复核全部用这个完整哈希。确认期间 HEAD 再前进也不影响——推的仍是
+    # 你确认过的那一个提交。
+    head = _git(["rev-parse", "HEAD"])
+    if head.returncode != 0:
+        _say("git rev-parse HEAD 失败：", (head.stderr or "").strip())
+        return 1
+    head_full = head.stdout.strip()
+    if len(head_full) not in (40, 64):
+        _say(f"git rev-parse HEAD 返回了意外的值：{head_full!r}")
+        return 1
+    short = head_full[:7]
+
+    anc = _git(["merge-base", "--is-ancestor", tracking, head_full])
+    if anc.returncode == 1:
+        _say(f"需要先合并 {tracking}（它不是 {short} 的祖先）")
+        return 1
     if anc.returncode != 0:
-        _say(f"需要先合并 {tracking}（它不是 HEAD 的祖先）")
+        _say(f"git merge-base 执行失败（rc={anc.returncode}，"
+             "这不是「不是祖先」那种失败）：")
+        _say((anc.stderr or anc.stdout).strip())
         return 1
 
-    log = _git(["log", "--oneline", f"{tracking}..HEAD"])
+    log = _git(["log", "--oneline", f"{tracking}..{head_full}"])
     if log.returncode != 0:
         _say("git log 失败：", (log.stderr or "").strip())
         return 1
     commits = [line for line in log.stdout.splitlines() if line.strip()]
     if not commits:
-        _say(f"没有需要推送的提交（HEAD 已与 {tracking} 一致）")
+        _say(f"没有需要推送的提交（{short} 已与 {tracking} 一致）")
         return 0
 
     _say("将要推送的提交：")
@@ -71,15 +89,10 @@ def main(argv=None) -> int:
         _say("  " + line)
 
     if args.dry_run:
-        _say(f"dry-run：不推送（将执行 git push {remote} HEAD:{branch}）")
+        _say(f"dry-run：不推送（将执行 git push {remote} "
+             f"{head_full}:refs/heads/{branch}）")
         return 0
 
-    head = _git(["rev-parse", "HEAD"])
-    if head.returncode != 0:
-        _say("git rev-parse HEAD 失败：", (head.stderr or "").strip())
-        return 1
-    head_full = head.stdout.strip()
-    short = _git(["rev-parse", "--short", "HEAD"]).stdout.strip()
     expected = f"推送 {short}"
 
     _say(f"请输入「{expected}」确认：", end="", flush=True)
@@ -92,7 +105,7 @@ def main(argv=None) -> int:
         _say("确认串不匹配，已取消（未推送）")
         return 1
 
-    pushed = _git(["push", remote, f"HEAD:{branch}"])
+    pushed = _git(["push", remote, f"{head_full}:refs/heads/{branch}"])
     if pushed.stdout.strip():
         _say(pushed.stdout.strip())
     if pushed.stderr.strip():
@@ -112,10 +125,11 @@ def main(argv=None) -> int:
             remote_sha = parts[0]
             break
     if remote_sha != head_full:
-        _say(f"复核失败：远端 {branch} 为 {remote_sha or '（空）'}，HEAD 为 {head_full}")
+        _say(f"复核失败：远端 {branch} 为 {remote_sha or '（空）'}，"
+             f"确认的提交为 {head_full}")
         return 1
 
-    _say(f"已推送到 {remote}/{branch}：{head_full[:7]}")
+    _say(f"已推送到 {remote}/{branch}：{short}")
     return 0
 
 

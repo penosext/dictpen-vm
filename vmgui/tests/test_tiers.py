@@ -172,5 +172,33 @@ class TestParallelMerge(unittest.TestCase):
         self.assertEqual(run.payload["cases"][0]["id"], "m.T.test_a")
 
 
+class TestWarmupRestoresStubs(unittest.TestCase):
+    """T4.2：warmup() 装的桩必须全部复原（同一对象），异常路径也要复原。"""
+
+    @staticmethod
+    def _snapshot():
+        from vmgui.console import harness as H
+        from vmgui.tests.window_base import STUB_NAMES
+        return H, STUB_NAMES, {n: getattr(H, n) for n in STUB_NAMES}
+
+    def test_stubs_are_same_objects_after_warmup(self):
+        H, names, before = self._snapshot()
+        from test_timing import warmup
+        warmup()
+        changed = [n for n in names if getattr(H, n) is not before[n]]
+        self.assertEqual(changed, [], f"这些桩没复原：{changed}")
+
+    def test_stubs_restored_when_window_build_raises(self):
+        H, names, before = self._snapshot()
+        import test_timing
+        from vmgui.console import window as W
+        with mock.patch.object(W, "ConsoleWindow",
+                               side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                test_timing.warmup()
+        changed = [n for n in names if getattr(H, n) is not before[n]]
+        self.assertEqual(changed, [], f"异常路径没复原：{changed}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -82,11 +82,13 @@ python scripts/dev/merge_to_main.py --dry-run
 python scripts/dev/merge_to_main.py
 ```
 
-脚本流程：`git fetch` → 要求工作树干净 → 要求 `origin/main` 是 `HEAD` 的祖先（否则打印
-「需要先合并 origin/main」并退出非零，不自动合并）→ 列出 `origin/main..HEAD` 的提交 →
-要求键入「推送 <短哈希>」确认 → `git push origin HEAD:main`（不加 `--force`、不加 `+`）→
-`git ls-remote` 复核远端 `main` 等于 `HEAD`。不 checkout、不 reset、不改本地分支、不碰其它
-worktree。分支与合并约定见 `docs/多项目同机使用.md`。
+脚本流程：`git fetch` → 要求工作树干净 → **只解析一次** `HEAD` 得到完整哈希 →
+要求 `origin/main` 是它的祖先（`merge-base` 返回 1 报「需要先合并」；返回其它非零值报
+「merge-base 执行失败」，两者分开）→ 列出 `origin/main..<哈希>` 的提交 →
+要求键入「推送 <短哈希>」确认 → `git push origin <哈希>:refs/heads/main`（不加 `--force`、
+不加 `+`；确认期间 HEAD 再前进也不影响，推的仍是确认过的那一个）→ `git ls-remote` 复核远端
+`main` 等于该哈希。不 checkout、不 reset、不改本地分支、不碰其它 worktree。
+分支与合并约定见 `docs/多项目同机使用.md`。
 
 ## 5 测试分级（run_tests.py / test_timing.py）
 
