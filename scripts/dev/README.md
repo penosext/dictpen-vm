@@ -1,6 +1,6 @@
-# scripts/dev：window.py 拆分与证明（M2）、合并助手
+# scripts/dev：window.py 拆分与证明（M2）、合并助手、测试分级
 
-这套脚本只在**搬运** window.py 与**合并到 main** 时使用，不属于运行时。
+这套脚本只在**搬运** window.py、**合并到 main** 与**跑测试**时使用，不属于运行时。
 （`merge_to_main.py` 的临时仓库测试在 `vmgui/tests/test_merge_helper.py`。）
 
 ## 前置
@@ -87,3 +87,26 @@ python scripts/dev/merge_to_main.py
 要求键入「推送 <短哈希>」确认 → `git push origin HEAD:main`（不加 `--force`、不加 `+`）→
 `git ls-remote` 复核远端 `main` 等于 `HEAD`。不 checkout、不 reset、不改本地分支、不碰其它
 worktree。分支与合并约定见 `docs/多项目同机使用.md`。
+
+## 5 测试分级（run_tests.py / test_timing.py）
+
+```sh
+python scripts/dev/run_tests.py                 # 快速集（默认跳过 @slow）
+python scripts/dev/run_tests.py --full          # 全量（与 discover 相同）
+python scripts/dev/run_tests.py --only test_terminal_panel
+python scripts/dev/run_tests.py --durations 30
+python scripts/dev/run_tests.py --list-slow     # 列出 slow 用例与理由
+python scripts/dev/run_tests.py --check-tags    # 未标 slow 却 >5 s → 失败；标了却 <1 s → 警告
+```
+
+- 标记在 `vmgui/tests/tiers.py`：`@slow("理由")` 可标方法或整类（类标记子类继承）。
+  `python -m unittest discover` 的行为不变，仍然跑全部。
+- 每条用例的耗时：
+
+  ```sh
+  python scripts/dev/test_timing.py --repeat 3 --json /tmp/timing.json --top 40
+  ```
+
+  输出 JSON（模块/类/方法/秒）与降序表；`--repeat N` 取中位数。
+- 判据与流程见 `docs/开发流程.md`（>3 s 标 slow；计时前先看 CPU 是否安静；每次提交跑
+  `--fast`，合并/发布跑 `--full` 与 `--check-tags`）。

@@ -21,6 +21,7 @@ from vmgui.console import harness as H  # noqa: E402
 from vmgui.console import window as W  # noqa: E402
 from vmgui.core import probe as P  # noqa: E402
 from vmgui.core import rules as R  # noqa: E402
+from vmgui.tests.tiers import slow  # noqa: E402
 from vmgui.tests.window_base import WindowTestBase  # noqa: E402
 
 FRAME = Frame(pixels=bytes((40, 60, 90)) * (960 * 480), width=960, height=480,
@@ -61,6 +62,7 @@ class TestStrayWindows(WindowTestBase):
         self.assertEqual(self.guard.violations, [], self.guard.report())
         badge.deleteLater()
 
+    @slow("驱动 1030 次状态刷新并清 DeferredDelete（约 9 s）")
     def test_1000_refreshes_emit_no_top_level_window(self):
         win = self.make_window(running=True, resize=False)
         win.resize(1280, 820)

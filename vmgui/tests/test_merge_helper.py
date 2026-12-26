@@ -11,6 +11,8 @@ from pathlib import Path
 SCRIPT = (Path(__file__).resolve().parents[2]
           / "scripts" / "dev" / "merge_to_main.py")
 
+from vmgui.tests.tiers import slow  # noqa: E402
+
 
 def _env():
     env = os.environ.copy()
@@ -78,6 +80,7 @@ class MergeHelperBase(unittest.TestCase):
         return p.returncode, out
 
 
+@slow("整类：每条都起真实临时 git 仓库并跑 fetch/push 子进程（6–8.5 s）")
 class TestMergeToMain(MergeHelperBase):
     def test_fast_forward_success(self):
         head = self.commit(self.a, "c1.txt", "c1")

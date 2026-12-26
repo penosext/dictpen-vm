@@ -13,6 +13,7 @@ from vmgui.console import texts as T  # noqa: E402
 from vmgui.console import window as W  # noqa: E402
 from vmgui.core import probe as P  # noqa: E402
 from vmgui.core import rules as R  # noqa: E402
+from vmgui.tests.tiers import slow  # noqa: E402
 from vmgui.tests.window_base import (REAL_STATUS_WIDTHS,  # noqa: E402
                                      WIDE_STATUS_WIDTHS, FixedWidths,
                                      WindowTestBase)
@@ -210,6 +211,7 @@ class TestWarnBadgesAlwaysVisible(WindowTestBase):
                 return badge.isVisible()
         return False
 
+    @slow("3 宽度 × 4 状态 × 每次重建窗口并泵事件（约 8 s）")
     def test_visible_set_table(self):
         table = {
             900: {"warn": True, "bad": True, "ok": False, "unknown": False},

@@ -12,10 +12,12 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from vmgui.console.term_view import TerminalView  # noqa: E402
 from vmgui.term import FakeSession  # noqa: E402
+from vmgui.tests.tiers import slow  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
 
+@slow("整类：feed 10000 行 scrollback 并逐段验证缓存上限（约 11 s）")
 class TestRunCacheBound(unittest.TestCase):
     def test_scrollback_10000_keeps_cache_bounded(self):
         v = TerminalView()

@@ -23,6 +23,7 @@ from vmgui.console import terminal_panel as TP  # noqa: E402
 from vmgui.console import window as W  # noqa: E402
 from vmgui.console.terminal_panel import TerminalPanel  # noqa: E402
 from vmgui.tests.test_toolbar_overflow import CASES_REAL, ITEM_NAMES  # noqa: E402
+from vmgui.tests.tiers import slow  # noqa: E402
 from vmgui.tests.window_base import FixedWidths, WindowTestBase  # noqa: E402
 from vmgui.term.errors import SessionError  # noqa: E402
 from vmgui.term.session import FakeSession  # noqa: E402
@@ -852,6 +853,7 @@ class TestPanelUi(PanelBase):
         self.assertEqual(panel.hint_label.text(), T.STATUS_TERM_EXTERNAL_FAILED_LOG)
         self.assertTrue(panel.hint_label.isVisible())
 
+    @slow("1000 次连接/断开循环 + 每次事件泵（约 11 s）")
     def test_1000_connect_disconnect_cycles_no_leak(self):
         panel = self.make_panel()
         panel.resize(700, 300)
@@ -1056,6 +1058,7 @@ class TestWindowIntegration(WindowTestBase):
             self.assertIsNone(QApplication.activeModalWidget(), "不得弹窗")
             self.assertEqual(self.guard.violations, [], self.guard.report())
 
+    @slow("建整窗 + 会话线程收尾与 qWait 等待（约 3.4 s）")
     def test_close_shuts_panel_before_session_and_no_thread_callbacks_after(self):
         errors = []
         old_hook = threading.excepthook

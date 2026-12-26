@@ -9,6 +9,7 @@ except Exception:  # pragma: no cover
 from vmgui.term.model import TerminalModel, color_to_rgb
 from vmgui.term import model as model_mod
 from vmgui.term.errors import TerminalUnavailable
+from vmgui.tests.tiers import slow
 
 
 @unittest.skipUnless(HAVE_PYTE, "pyte 未安装")
@@ -193,6 +194,7 @@ class TestTerminalModel(unittest.TestCase):
         m.feed(b"\x1b[?2004l")
         self.assertFalse(m.bracketed_paste)
 
+    @slow("多线程 feed + 快照压力循环（约 8 s）")
     def test_thread_safety_stress(self):
         import random
         import threading
@@ -249,6 +251,7 @@ class TestTerminalModel(unittest.TestCase):
         self.assertEqual(m.cursor()[1], 1)
 
     # ---- T1.2 A：快照原子性 / Frame / 分块一致性 -------------------- #
+    @slow("线程竞争窗口里反复 feed + snapshot（约 3 s）")
     def test_snapshot_is_atomic_across_feed(self):
         import threading
         import time
@@ -304,6 +307,7 @@ class TestTerminalModel(unittest.TestCase):
         self.assertGreater(counts["feed"], 0)
         self.assertGreater(counts["snap"], 0)
 
+    @slow("两帧整屏竞争下反复 take_frame（约 3 s）")
     def test_take_frame_cursor_and_rows_are_from_same_feed(self):
         """T2.1 B4：Frame 的光标位置与脏行必须来自同一次 feed。
 
@@ -561,6 +565,7 @@ class TestTerminalModel(unittest.TestCase):
         self.assertEqual(m.scrollback_slice(n - 1, 5),
                          (m.scrollback_line(n - 1),))
 
+    @slow("feed 线程下反复取 scrollback 切片（约 3 s）")
     def test_scrollback_slice_is_atomic_under_feed(self):
         import threading
         import time

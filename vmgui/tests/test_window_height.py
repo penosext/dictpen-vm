@@ -15,6 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QRect  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
+from vmgui.tests.tiers import slow  # noqa: E402
 from vmgui.tests.window_base import WindowTestBase  # noqa: E402
 
 DEFAULT_RATIO = 0.85
@@ -42,6 +43,7 @@ class FakeScreen:
         return self._geo.size()
 
 
+@slow("整类：每个 SCREENS 场景都要 show + 两次 qWait（每条约 5–12 s；子类继承）")
 class TestDefaultHeight(WindowTestBase):
     def _window_for(self, width, avail):
         win = self.make_window(running=True, resize=False, show=False)

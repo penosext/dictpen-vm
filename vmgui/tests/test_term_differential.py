@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication
 
 from vmgui.console.term_view import TerminalView
 from vmgui.term import FakeSession
+from vmgui.tests.tiers import slow
 
 ROOT = Path(__file__).resolve().parents[2]
 FIX = ROOT / "vmgui" / "tests" / "fixtures" / "term"
@@ -126,6 +127,7 @@ class TestDifferential(Base):
         self.assertIsNone(self.check(self.random_chunks(data, 7), 7,
                                      "all-fixtures"))
 
+    @slow("400 块 scroll/alt/光标混合流做差分回放，每块都比全量重绘（约 11 s）")
     def test_synthetic_scroll_edits_alt_resize(self):
         rng = random.Random(99)
         chunks = []

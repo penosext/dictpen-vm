@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication
 from vmgui.console.term_view import TerminalView
 from vmgui.term import FakeSession
 from vmgui.term.model import Cell
+from vmgui.tests.tiers import slow
 
 APP = QApplication.instance() or QApplication([])
 FIX = Path(__file__).resolve().parent / "fixtures" / "term"
@@ -162,6 +163,7 @@ class TestPaintDifferential(unittest.TestCase):
             self.v._frame = dataclasses.replace(self.v._frame,
                                                 cursor=(x, y, False))
 
+    @slow("逐块比对增量重绘与整屏重绘（含中文宽字符，约 3.6 s）")
     def test_incremental_matches_full(self):
         rng_chunks = random.Random(7)
         rng_ops = random.Random(11)

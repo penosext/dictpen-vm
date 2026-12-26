@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QToolButton  # noqa: E402
 
 from vmgui.console import texts as T  # noqa: E402
 from vmgui.console import window as W  # noqa: E402
+from vmgui.tests.tiers import slow  # noqa: E402
 from vmgui.core import rules as R  # noqa: E402
 from vmgui.tests.window_base import (REAL_TOOLBAR_WIDTHS,  # noqa: E402
                                      WIDE_TOOLBAR_WIDTHS, FixedWidths,
@@ -389,6 +390,7 @@ class TestRandomWalk(Base):
                 return collapsed
         return candidates[-1]
 
+    @slow("随机游走 300 步：每步重排工具条并比对宽度表（约 19 s）")
     def test_random_walk(self):
         win = self._window(1280)
         rng = random.Random(20261206)
@@ -457,6 +459,7 @@ class _HideCounter(QObject):
 class TestNoFlicker(Base):
     """U4c E1：900→2000→900 每 20 px 一步，不该收起的控件 Hide 计数必须为 0。"""
 
+    @slow("900→2000→900 每 20 px 一步的宽度扫描（约 5 s）")
     def test_no_hide_events_during_width_sweep(self):
         win = self._window(900)
         counter = _HideCounter()

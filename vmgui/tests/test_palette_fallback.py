@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QApplication, QLabel, QMenu, QMessageBox,  # noqa
 
 from vmgui.console import theme  # noqa: E402
 from vmgui.tests.test_page_background import _mode_color  # noqa: E402
+from vmgui.tests.tiers import slow  # noqa: E402
 from vmgui.tests.window_base import WindowTestBase  # noqa: E402
 
 # B2 只要求“落在底色令牌里”——提示框有自己的一枚 bg_tooltip；
@@ -28,6 +29,7 @@ SURFACE_TOKENS = {theme.TOKENS[name].lower()
                                "bg_press", "bg_press_secondary", "bg_tooltip")}
 
 
+@slow("整类：浅色调色板下建整窗、逐页取色并泵事件（约 4–6 s）")
 class TestPaletteFallback(WindowTestBase):
     def setUp(self):
         super().setUp()
