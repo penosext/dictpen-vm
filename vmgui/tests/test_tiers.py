@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import os
+import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -113,6 +117,59 @@ class TestListSlowMatchesDiscovery(unittest.TestCase):
             run_tests.select(suite, fast=True))}
         marked = {cid for cid, _reason in run_tests.slow_cases()}
         self.assertFalse(fast_ids & marked)
+
+
+class TestParallelMerge(unittest.TestCase):
+    """T4.1：并行子进程崩溃/超时/缺用例都必须让整体判失败。"""
+
+    def test_crash_makes_overall_fail(self):
+        run = run_tests.ChildRun("m", 3, False, None, "Traceback: boom")
+        cases, problems, ok = run_tests.merge_children([run], {"m.T.test_a"})
+        self.assertFalse(ok)
+        self.assertTrue(any("崩溃" in p for p in problems), problems)
+        self.assertEqual(cases, {})
+
+    def test_timeout_makes_overall_fail(self):
+        run = run_tests.ChildRun("m", -1, True, None)
+        cases, problems, ok = run_tests.merge_children([run], {"m.T.test_a"})
+        self.assertFalse(ok)
+        self.assertTrue(any("超时" in p for p in problems), problems)
+
+    def test_missing_case_makes_overall_fail(self):
+        payload = {"module": "m", "cases": []}
+        _cases, problems, ok = run_tests.merge_children(
+            [run_tests.ChildRun("m", 0, False, payload)], {"m.T.test_a"})
+        self.assertFalse(ok)
+        self.assertTrue(any("缺用例" in p for p in problems), problems)
+
+    def test_clean_children_pass(self):
+        payload = {"module": "m", "cases": [
+            {"id": "m.T.test_a", "status": "pass", "seconds": 0.1}]}
+        cases, problems, ok = run_tests.merge_children(
+            [run_tests.ChildRun("m", 0, False, payload)], {"m.T.test_a"})
+        self.assertTrue(ok, problems)
+        self.assertEqual(cases["m.T.test_a"], ("pass", 0.1))
+
+    def test_child_timeout_is_reported_not_raised(self):
+        boom = subprocess.TimeoutExpired(cmd="x", timeout=1)
+        with mock.patch.object(run_tests.subprocess, "run", side_effect=boom):
+            run = run_tests.run_child("vmgui.tests.test_tiers", "unused.json",
+                                      timeout=1)
+        self.assertTrue(run.timed_out)
+        self.assertIsNone(run.payload)
+
+    def test_child_payload_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "c.json")
+            with open(out, "w", encoding="utf-8") as fh:
+                json.dump({"module": "m", "cases": [
+                    {"id": "m.T.test_a", "status": "pass", "seconds": 0.2}]}, fh)
+            done = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.object(run_tests.subprocess, "run", return_value=done):
+                run = run_tests.run_child("m", out)
+        self.assertFalse(run.timed_out)
+        self.assertEqual(run.rc, 0)
+        self.assertEqual(run.payload["cases"][0]["id"], "m.T.test_a")
 
 
 if __name__ == "__main__":

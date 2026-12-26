@@ -61,6 +61,69 @@ def discover_suite(pattern=None):
     return suite
 
 
+def warmup():
+    """统一预热：QApplication、主题样式、12/13/15 px 字体度量、建一次控制台窗口。
+
+    T4.1：窗口类用例真正的大头是「第一次」付的代价（样式表 polish、字体度量、
+    glyph 缓存）。把它挪到计时之前做一次，后面每条用例测到的才是它自己的工作量。
+    返回预热耗时（秒）。
+    """
+    t0 = time.perf_counter()
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+
+    from PySide6.QtGui import QFont, QFontMetrics
+    from PySide6.QtWidgets import QApplication
+
+    from vmgui.config import Config
+    from vmgui.console import harness as H
+    from vmgui.console import theme
+    from vmgui.core.session import Session
+
+    app = QApplication.instance() or QApplication([])
+    app.setStyleSheet(theme.stylesheet())
+
+    family = theme.TOKENS.get("ui") or ""
+    for size in (12, 13, 15):
+        fm = QFontMetrics(QFont(family, size))
+        fm.horizontalAdvance("虚拟机 固件包 Wg")
+        fm.height()
+
+    from vmgui.console import window as W
+    from vmgui.tests.window_base import STUB_NAMES
+
+    saved = {name: getattr(H, name) for name in STUB_NAMES}
+    H.packs_state = lambda: "fresh"
+    H.panel = lambda pack: (960, 480)
+    H.vm_running = lambda: False
+    H.current_pack = lambda: "p5"
+    H.fast_status = lambda pack: {"ready": False, "pack": pack}
+    H.state_image = lambda pack: ("state-p5.img", 2 * 1024 ** 3)
+    H.scan_enabled = lambda: True
+    H.serial_tail = lambda *a, **k: "Booting Linux...\n"
+    H.machine_next = lambda pack: ("4096", 4, {"memory": "runtime",
+                                               "smp": "runtime"}, "", pack)
+    H.state_mib = lambda pack: 8192
+    try:
+        cfg = Config.load(cli_overrides={
+            "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
+                           "reconnect": {"enabled": False}},
+            "display": {"frame_poll_ms": 200, "initial_zoom": 0.9}},
+            profiles=[], user_path=os.devnull)
+        win = W.ConsoleWindow(cfg, Session(cfg), "p5", autostart=False)
+        win.resize(1280, 820)
+        win.show()
+        app.processEvents()
+        win.sizeHint()
+        win.close()
+        app.processEvents()
+    finally:
+        for name, value in saved.items():
+            setattr(H, name, value)
+    return time.perf_counter() - t0
+
+
 def filter_suite(suite, predicate):
     """按谓词保留用例（谓词吃 id 字符串）；递归进 TestSuite。"""
     out = unittest.TestSuite()

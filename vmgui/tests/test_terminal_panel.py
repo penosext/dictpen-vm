@@ -882,6 +882,35 @@ class TestPanelUi(PanelBase):
         self.assertEqual(self.guard.violations, [], self.guard.report())
 
 
+    def test_30_connect_disconnect_cycles_no_widget_growth(self):
+        """T4.1：1000 次循环的快速等价版——30 次就够看出「每次连接都长控件」。
+
+        只数**面板自己的**子控件：整进程的 `allWidgets()` 会被同模块前面那些用例遗留的
+        窗口干扰（它们会在事件泵里懒建页面）。
+        """
+        panel = self.make_panel()
+        panel.resize(700, 300)
+        panel.show()
+        _pump(self.app)
+        before = {id(w) for w in panel.findChildren(QWidget)}
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.set_vm_running(True)
+            panel._retry_timer.stop()
+            for i in range(30):
+                panel.reconnect()
+                self.assertTrue(
+                    _wait_until(self.app, lambda: panel.state == "connected",
+                                2000),
+                    f"第 {i + 1} 次重连未连上")
+                self.sessions[-1].simulate_close("eof")
+                _wait_until(self.app, lambda: panel.state == "closed", 2000)
+        _pump(self.app)
+        grown = len([w for w in panel.findChildren(QWidget)
+                     if id(w) not in before])
+        self.assertLessEqual(grown, 2, f"30 次连接/断开后面板子控件增长 {grown}")
+        self.assertEqual(self.guard.violations, [], self.guard.report())
+
+
 class TestWindowIntegration(WindowTestBase):
     def setUp(self):
         super().setUp()

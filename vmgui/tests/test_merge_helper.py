@@ -2,14 +2,20 @@
 from __future__ import annotations
 
 import os
+import io
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = (Path(__file__).resolve().parents[2]
           / "scripts" / "dev" / "merge_to_main.py")
+if str(SCRIPT.parent) not in sys.path:
+    sys.path.insert(0, str(SCRIPT.parent))
 
 from vmgui.tests.tiers import slow  # noqa: E402
 
@@ -127,6 +133,50 @@ class TestMergeToMain(MergeHelperBase):
         self.assertIn("dry-run", out)
         self.assertIn("c1", out)
         self.assertEqual(self.remote_main(), before)
+
+
+class TestConfirmationWithoutRealGit(unittest.TestCase):
+    """T4.1：不碰真 git —— 假 `_git` 覆盖「确认串不匹配就不推送」（快速集）。"""
+
+    @staticmethod
+    def _fake_git(calls, head="a" * 40):
+        def fake(args, cwd=None):
+            calls.append(list(args))
+            out = ""
+            if list(args) == ["rev-parse", "HEAD"]:
+                out = head + "\n"
+            elif list(args) == ["rev-parse", "--short", "HEAD"]:
+                out = head[:7] + "\n"
+            elif args[:1] == ["log"]:
+                out = head[:7] + " fake commit\n"
+            elif args[:1] == ["ls-remote"]:
+                out = f"{head}\trefs/heads/main\n"
+            return subprocess.CompletedProcess(["git"] + list(args), 0, out, "")
+        return fake
+
+    def _main(self, typed, calls):
+        import merge_to_main
+        stdin = types.SimpleNamespace(buffer=io.BytesIO(typed.encode("utf-8")))
+        with mock.patch.object(merge_to_main, "_git",
+                               self._fake_git(calls)), \
+                mock.patch.object(merge_to_main.sys, "stdin", stdin), \
+                redirect_stdout(io.StringIO()) as out:
+            rc = merge_to_main.main([])
+        return rc, out.getvalue()
+
+    def test_wrong_confirmation_never_calls_push(self):
+        calls = []
+        rc, out = self._main("推送 deadbee\n", calls)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("确认串不匹配", out)
+        self.assertFalse([c for c in calls if c[:1] == ["push"]], calls)
+
+    def test_right_confirmation_pushes_once(self):
+        calls = []
+        rc, out = self._main("推送 aaaaaaa\n", calls)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len([c for c in calls if c[:1] == ["push"]]), 1)
+        self.assertIn("已推送", out)
 
 
 if __name__ == "__main__":
