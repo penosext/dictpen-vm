@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import tomllib
+import types
 import wave
 from typing import Optional
 
@@ -270,10 +271,13 @@ def foreign_qemus() -> list:
         return []
 
 
-PREFLIGHT_PORTS = (("SSH", DPCTL.SSH_PORT), ("串口", DPCTL.SERIAL_PORT),
-                   ("监视器", DPCTL.MONITOR_PORT), ("QMP", DPCTL.QMP_PORT),
-                   ("蓝牙", DPCTL.BT_PORT), ("VNC", DPCTL.VNC_PORT),
-                   ("ADB", DPCTL.ADB_HOST_PORT))
+def preflight_ports() -> tuple:
+    """控制台启动时**将要绑定**的端口（T3.4 B4：与 dpctl 同一来源）。
+
+    控制台启动固定 `up --display none`（决策 #24），所以这份清单里没有 VNC 4448 ——
+    以前静态查七个端口，4448 被别的工具占着就会白拦一次启动。
+    """
+    return DPCTL.project_ports_for(types.SimpleNamespace(display="none"))
 
 
 def preflight_start() -> tuple[bool, str]:
@@ -284,15 +288,16 @@ def preflight_start() -> tuple[bool, str]:
     * 无监听者 → 放行；
     * listeners 返回 None（无法判断）→ 逐端口警告并放行。
     """
+    ports = preflight_ports()
     own = own_qemu_pid()
-    snap = listeners([port for _label, port in PREFLIGHT_PORTS])
+    snap = listeners([port for _label, port in ports])
     if snap is None:
-        for label, port in PREFLIGHT_PORTS:
+        for label, port in ports:
             log.warning("启动预检：无法判断 %s 端口 %s 的归属，已放行", label, port)
         return True, ""
     conflicts = []
     own_hits = []
-    for label, port in PREFLIGHT_PORTS:
+    for label, port in ports:
         for owner in snap.get(port, []):
             if own is not None and owner.pid == own:
                 own_hits.append((label, port, owner))

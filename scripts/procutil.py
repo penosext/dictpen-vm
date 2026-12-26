@@ -25,6 +25,8 @@ QEMU_PID_FILE = os.path.join(VM_DIR, "qemu.pid")
 
 _PROCESS_TABLE = None
 _WARNED_META = set()
+# T3.4 C：pid_matches 的退化警告每个 (pid, 原因) 只记一次（pid 变了再记）。
+_WARNED_PID_MATCH = set()
 
 
 @dataclass(frozen=True)
@@ -755,17 +757,27 @@ def read_pid_record(pid_file) -> Optional[PidRecord]:
     return PidRecord(pid, ctime, image, started_at, meta_ok)
 
 
+def _warn_pid_match_once(pid, reason, msg, *args):
+    key = (int(pid), reason)
+    if key in _WARNED_PID_MATCH:
+        return
+    _WARNED_PID_MATCH.add(key)
+    log.warning(msg, *args)
+
+
 def pid_matches(record) -> bool:
     if record is None:
         return False
     if not pid_alive(record.pid):
         return False
     if not record.ctime:
-        log.warning("pid %s 没有创建时间记录，退化为只比 pid", record.pid)
+        _warn_pid_match_once(record.pid, "no-ctime",
+                             "pid %s 没有创建时间记录，退化为只比 pid", record.pid)
         return True
     cur = process_ctime(record.pid)
     if cur is None:
-        log.warning("取不到 pid %s 的创建时间，退化为只比 pid", record.pid)
+        _warn_pid_match_once(record.pid, "no-ctime-read",
+                             "取不到 pid %s 的创建时间，退化为只比 pid", record.pid)
         return True
     return cur == record.ctime
 

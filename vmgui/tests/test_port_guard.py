@@ -237,7 +237,7 @@ class TestPreflightStart(unittest.TestCase):
             rc, out = harness.start_vm("p5")
         self.assertEqual(rc, 0)
         run.assert_called_once()
-        self.assertEqual(warn.call_count, len(harness.PREFLIGHT_PORTS))
+        self.assertEqual(warn.call_count, len(harness.preflight_ports()))
         self.assertIn("无法判断", warn.call_args.args[0])
 
     def test_fast_start_also_preflighted(self):
@@ -250,6 +250,20 @@ class TestPreflightStart(unittest.TestCase):
             rc, out = harness.start_vm_fast("p5")
         self.assertEqual(rc, 1)
         run.assert_not_called()
+
+    def test_preflight_ports_exclude_vnc_4448(self):
+        """T3.4 B：控制台固定 --display none，不该因为 4448 被占而拦启动。"""
+        self.assertNotIn(harness.DPCTL.VNC_PORT,
+                         [p for _label, p in harness.preflight_ports()])
+        mapping = {harness.DPCTL.VNC_PORT: [
+            harness.PortOwner(9999, "other.exe")]}
+        with self._ports(mapping), \
+                mock.patch.object(harness, "own_qemu_pid", return_value=None), \
+                mock.patch.object(harness, "run_dpctl",
+                                  return_value=(0, "VM started")) as run:
+            rc, out = harness.start_vm("p5", scan=False)
+        self.assertEqual(rc, 0)
+        run.assert_called_once()
 
     def test_restart_preflights_before_up_step(self):
         calls = []

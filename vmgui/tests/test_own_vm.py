@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -69,6 +69,8 @@ class _Base(unittest.TestCase):
         self.addCleanup(lambda: procutil.set_process_table(None))
         self.addCleanup(lambda: procutil._WARNED_META.clear()
                         if hasattr(procutil, "_WARNED_META") else None)
+        self.addCleanup(lambda: procutil._WARNED_PID_MATCH.clear()
+                        if hasattr(procutil, "_WARNED_PID_MATCH") else None)
         self.addCleanup(lambda: D._ENDPOINT_CACHE.clear()
                         if hasattr(D, "_ENDPOINT_CACHE") else None)
         for target in (procutil, D):
@@ -125,9 +127,16 @@ class TestProcutilNew(_Base):
             self.assertEqual(procutil.own_qemu_pid(str(self.pid_file)), 123)
         self.assertTrue(warn.called)
         (self.dir / "qemu.pid.meta").write_text("{broken", encoding="utf-8")
+        # T3.4 C：退化警告每个 (pid, 原因) 只记一次 —— 这里清掉去重表，
+        # 相当于「下一次进程启动」，坏掉的 meta 仍要出一条。
+        procutil._WARNED_META.clear()
+        procutil._WARNED_PID_MATCH.clear()
         with mock.patch.object(procutil.log, "warning") as warn:
             self.assertEqual(procutil.own_qemu_pid(str(self.pid_file)), 123)
         self.assertTrue(warn.called)
+        meta_msgs = [str(c.args[1]) for c in warn.call_args_list
+                     if len(c.args) > 1]
+        self.assertTrue(any("qemu.pid.meta" in m for m in meta_msgs), meta_msgs)
 
     def test_pid_matches_creation_time(self):
         rec = procutil.PidRecord(123, "win:1")
@@ -136,6 +145,29 @@ class TestProcutilNew(_Base):
         self.assertTrue(procutil.pid_matches(rec))
         self.ctimes[123] = "win:2"
         self.assertFalse(procutil.pid_matches(rec))
+
+    def test_c1_missing_ctime_warning_once_per_pid(self):
+        """T3.4 C：同 (pid, 原因) 只记一条；pid 变了再记。"""
+        rec = procutil.PidRecord(321, None)
+        self.alive.add(321)
+        with mock.patch.object(procutil.log, "warning") as warn:
+            for _ in range(100):
+                self.assertTrue(procutil.pid_matches(rec))
+        self.assertEqual(warn.call_count, 1)
+        other = procutil.PidRecord(322, None)
+        self.alive.add(322)
+        with mock.patch.object(procutil.log, "warning") as warn:
+            self.assertTrue(procutil.pid_matches(other))
+        self.assertEqual(warn.call_count, 1)
+        self.assertIn(322, warn.call_args.args)
+
+    def test_c2_unreadable_ctime_warning_once_per_pid(self):
+        rec = procutil.PidRecord(333, "win:9")
+        self.alive.add(333)                      # 但 self.ctimes 里没有 → 取不到
+        with mock.patch.object(procutil.log, "warning") as warn:
+            for _ in range(100):
+                self.assertTrue(procutil.pid_matches(rec))
+        self.assertEqual(warn.call_count, 1)
 
     def test_own_qemu_pid_does_not_use_ports(self):
         self.addCleanup(procutil.set_process_table,
@@ -414,7 +446,7 @@ class TestDown(_Base):
 
 
 class TestEndpointGate(_Base):
-    def test_d8_foreign_owner_raises_unknown_and_no_record_pass(self):
+    def test_d8_own_foreign_owner_raises_unknown_passes(self):
         self.record(self.pid_file, 100, "win:1")
         with mock.patch.object(procutil, "listeners",
                                return_value={2222: [procutil.PortOwner(
@@ -434,13 +466,15 @@ class TestEndpointGate(_Base):
                 mock.patch.object(D.log, "warning") as warn:
             D.guest_endpoint_check("ssh")
         self.assertTrue(warn.called)
-        self.pid_file.unlink()
-        Path(str(self.pid_file) + ".meta").unlink(missing_ok=True)
+
+    def test_d8_no_record_no_listener_passes_and_is_checked(self):
+        """T3.4 A：没有记录时也要看监听表（旧行为是不看，直接放行）。"""
         with mock.patch.object(procutil, "listeners",
-                               side_effect=AssertionError("no record, no check")), \
+                               return_value={2222: []}) as listen, \
                 mock.patch.object(D.log, "warning") as warn:
             D.guest_endpoint_check("ssh")
-        self.assertTrue(warn.called)
+        listen.assert_called_once()
+        self.assertFalse(warn.called)
 
     def test_d8_cache_3_seconds(self):
         self.record(self.pid_file, 100, "win:1")
@@ -495,6 +529,84 @@ class TestEndpointGate(_Base):
         gate.assert_not_called()
 
 
+class TestEndpointGateNoRecord(_Base):
+    """T3.4 A：本项目没有记录的 QEMU 时，端口上有监听者就拒绝（旧规则是放行）。"""
+
+    def _listeners(self, port, pid=555, program="python.exe"):
+        return mock.patch.object(
+            procutil, "listeners",
+            return_value={int(port): [procutil.PortOwner(int(pid), program)]})
+
+    def test_a1_four_entrypoints_raise_and_never_connect(self):
+        local = self.dir / "a.txt"
+        local.write_text("x", encoding="utf-8")
+        with self._listeners(D.SSH_PORT), \
+                mock.patch.object(D.subprocess, "run",
+                                  side_effect=AssertionError("不得发起任何连接")):
+            for fn, argv in ((D.push_file, (str(local), "/tmp/a.txt")),
+                             (D.get_file, ("/tmp/a.txt", str(self.dir / "b.txt"))),
+                             (D.guest_run, ("echo hi",)),
+                             (D.cmd_shell, (None,))):
+                with self.subTest(fn=fn.__name__):
+                    with self.assertRaises(D.ForeignEndpoint) as cm:
+                        fn(*argv)
+                    msg = str(cm.exception)
+                    for token in ("2222", "555", "python.exe",
+                                  "本项目没有记录的虚拟机"):
+                        self.assertIn(token, msg)
+
+    def test_a2_no_record_and_no_listener_passes(self):
+        fake = subprocess.CompletedProcess([], 0, b"hi\n", b"")
+        with mock.patch.object(procutil, "listeners",
+                               return_value={D.SSH_PORT: []}), \
+                mock.patch.object(D.subprocess, "run", return_value=fake) as run:
+            rc, out = D.guest_run("echo hi")
+        self.assertEqual((rc, out), (0, "hi\n"))
+        self.assertEqual(run.call_count, 1)
+
+    def test_a3_env_override_allows_and_warns_every_call(self):
+        fake = subprocess.CompletedProcess([], 0, b"hi\n", b"")
+        err = io.StringIO()
+        with self._listeners(D.SSH_PORT), \
+                mock.patch.object(D.subprocess, "run", return_value=fake) as run, \
+                mock.patch.dict(os.environ, {D.ALLOW_FOREIGN_ENV: "1"}):
+            with redirect_stderr(err):
+                D.guest_run("echo hi")
+            D._ENDPOINT_CACHE.clear()
+            with redirect_stderr(err):
+                D.guest_run("echo hi")
+        self.assertEqual(run.call_count, 2)
+        lines = [ln for ln in err.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 2, err.getvalue())
+        for line in lines:
+            self.assertIn("2222", line)
+            self.assertIn("555", line)
+
+    def test_a4_env_override_needs_value_1(self):
+        with self._listeners(D.SSH_PORT), \
+                mock.patch.dict(os.environ, {D.ALLOW_FOREIGN_ENV: "yes"}):
+            with self.assertRaises(D.ForeignEndpoint):
+                D.guest_run("echo hi")
+
+    def test_a5_serial_endpoint_also_rejected(self):
+        with self._listeners(D.SERIAL_PORT, pid=777), \
+                mock.patch.object(D.subprocess, "run",
+                                  side_effect=AssertionError("不得连接串口")):
+            with self.assertRaises(D.ForeignEndpoint) as cm:
+                D.guest_run("echo hi", force_serial=True)
+        self.assertIn("4444", str(cm.exception))
+        self.assertIn("777", str(cm.exception))
+
+    def test_a6_unknown_owner_still_passes_and_logs(self):
+        with mock.patch.object(procutil, "listeners", return_value=None), \
+                mock.patch.object(D.log, "warning") as warn, \
+                mock.patch.object(D.subprocess, "run",
+                                  return_value=subprocess.CompletedProcess(
+                                      [], 0, b"", b"")):
+            D.guest_run("echo hi")
+        self.assertTrue(warn.called)
+
+
 class TestUpPreflight(_Base):
     def test_d9_conflict_blocks_and_own_prompts_down(self):
         with mock.patch.object(procutil, "listeners",
@@ -541,6 +653,61 @@ class TestUpPreflight(_Base):
         listen.assert_called_once()
         self.assertEqual(sorted(listen.call_args.args[0]),
                          sorted([2222, 4444, 4445, 4446, 4447, 4448, 15037]))
+
+    # ---- T3.4 B：预检端口由「将要绑定的参数」决定 ------------------------- #
+
+    def test_b1_ports_for_display_none_excludes_vnc(self):
+        ports = sorted(p for _label, p in D.project_ports_for(_up_args(display="none")))
+        self.assertEqual(ports, sorted([2222, 4444, 4445, 4446, 4447, 15037]))
+
+    def test_b2_ports_table_by_mode(self):
+        table = {
+            "none": [2222, 4444, 4445, 4446, 4447, 15037],
+            "vnc": [2222, 4444, 4445, 4446, 4447, 15037, 4448],
+            "gtk": [2222, 4444, 4445, 4446, 4447, 15037],
+            "vmgui": [2222, 4444, 4445, 4446, 4447, 15037],
+        }
+        for display, want in table.items():
+            with self.subTest(display=display):
+                got = sorted(p for _l, p in D.project_ports_for(_up_args(display=display)))
+                self.assertEqual(got, sorted(want))
+        # 影响端口与否的其它选项：--no-audio / --fast / --headless / --rescue
+        for kw, want_vnc in (
+                (dict(display="none", audio=False), False),
+                (dict(display="none", fast=True), False),
+                (dict(display="vnc", headless=True), False),
+                (dict(display="vnc", rescue=True), False),
+                (dict(display="vnc", audio=False), True),
+        ):
+            with self.subTest(**kw):
+                got = sorted(p for _l, p in D.project_ports_for(_up_args(**kw)))
+                self.assertEqual(4448 in got, want_vnc)
+
+    def test_b3_occupied_vnc_does_not_block_display_none(self):
+        with mock.patch.object(procutil, "listeners",
+                               return_value={4448: [procutil.PortOwner(
+                                   9999, "python.exe")]}) as listen, \
+                mock.patch.object(D, "own_qemu_pid", return_value=None), \
+                mock.patch.object(D.packlib, "pick_pack",
+                                  side_effect=D.PackError("stop-after-preflight")), \
+                mock.patch.object(D.subprocess, "Popen") as popen:
+            rc, out = self.call(D.cmd_up, _up_args(display="none"))
+        self.assertEqual(rc, 2, out)
+        self.assertIn("stop-after-preflight", out)
+        popen.assert_not_called()
+        self.assertNotIn(4448, list(listen.call_args.args[0]))
+
+    def test_b4_occupied_vnc_blocks_display_vnc(self):
+        with mock.patch.object(procutil, "listeners",
+                               return_value={4448: [procutil.PortOwner(
+                                   9999, "python.exe")]}), \
+                mock.patch.object(D, "own_qemu_pid", return_value=None), \
+                mock.patch.object(D.subprocess, "Popen") as popen:
+            rc, out = self.call(D.cmd_up, _up_args(display="vnc"))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("4448", out)
+        self.assertIn("9999", out)
+        popen.assert_not_called()
 
 
 if __name__ == "__main__":

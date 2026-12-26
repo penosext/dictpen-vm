@@ -70,7 +70,8 @@ class TestHarnessDelegates(unittest.TestCase):
         oq.assert_called_once_with(harness.DPCTL.PID_FILE)
 
     def test_preflight_uses_one_listeners_snapshot_for_all_ports(self):
-        snap = {p: [] for p in (2222, 4444, 4445, 4446, 4447, 4448, 15037)}
+        # T3.4 B：控制台固定 --display none，4448 不在「将要绑定」的清单里。
+        snap = {p: [] for p in (2222, 4444, 4445, 4446, 4447, 15037)}
         with mock.patch.object(harness, "listeners", return_value=snap) as ls, \
                 mock.patch.object(harness, "own_qemu_pid", return_value=None):
             ok, msg = harness.preflight_start()

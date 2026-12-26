@@ -359,21 +359,55 @@ PROJECT_PORTS = (
     ("QMP", QMP_PORT), ("蓝牙", BT_PORT), ("VNC", VNC_PORT),
     ("ADB", ADB_HOST_PORT),
 )
+
+
+def project_ports_for(args):
+    """本次 `up` **将要绑定**的端口（纯函数，不碰网络，也不看环境）。
+
+    与 `cmd_up` 组装 QEMU 参数的位置一一对应（T3.4 B2）：那里每加一个带端口的
+    选项，这里就要登记一处：
+
+    * `-netdev user,hostfwd=…` → SSH 2222、ADB 15037（总是绑）
+    * `-chardev socket … port=SERIAL_PORT` / `-serial chardev:s0` → 串口 4444
+    * `-chardev socket … port=BT_PORT` / `-serial chardev:s1` → 蓝牙 4447
+    * `-monitor tcp:…` → 监视器 4445
+    * `-qmp tcp:…` → QMP 4446
+    * `-vnc 127.0.0.1:…` → VNC 4448 —— **只有 `--display vnc` 才追加**
+
+    所以 `--display none`（含 `--headless` / `--rescue` / 控制台）不查 4448：
+    别的工具占着 4448 不该拦启动，因为 QEMU 根本不会去绑它。
+    """
+    ports = [("SSH", SSH_PORT), ("串口", SERIAL_PORT), ("监视器", MONITOR_PORT),
+             ("QMP", QMP_PORT), ("蓝牙", BT_PORT), ("ADB", ADB_HOST_PORT)]
+    display = getattr(args, "display", None)
+    if (display == "vnc" and not getattr(args, "headless", False)
+            and not getattr(args, "rescue", False)):
+        ports.append(("VNC", VNC_PORT))
+    return tuple(ports)
 _ENDPOINT_CACHE = {}
 ENDPOINT_CACHE_TTL = 3.0
+# T3.4 A：确认要连「别人的客机」时的逃生口（默认关）。值必须是 "1"。
+ALLOW_FOREIGN_ENV = "DICTPEN_ALLOW_FOREIGN_ENDPOINT"
 
 
 class ForeignEndpoint(ConnectionError):
     """端口被不是本项目 QEMU 的进程占用时拒绝连接。"""
 
-    def __init__(self, kind, port, pid, program):
+    def __init__(self, kind, port, pid, program, own_known=True):
         self.kind = kind
         self.port = int(port)
         self.pid = int(pid)
         self.program = program
-        self.message = (
-            f"{kind} 端口 {self.port} 被其他进程占用（pid {self.pid}，"
-            f"{program}）；它不是本项目启动的 QEMU，已拒绝连接。")
+        self.own_known = bool(own_known)
+        if own_known:
+            self.message = (
+                f"{kind} 端口 {self.port} 被其他进程占用（pid {self.pid}，"
+                f"{program}）；它不是本项目启动的 QEMU，已拒绝连接。")
+        else:
+            self.message = (
+                f"{kind} 端口 {self.port} 被其他进程占用（pid {self.pid}，"
+                f"{program}）；本项目没有记录的虚拟机在运行，已拒绝连接"
+                f"（确认要连它请设 {ALLOW_FOREIGN_ENV}=1）。")
         super().__init__(self.message)
 
 
@@ -390,27 +424,51 @@ def _snapshot_port(port):
     return owners
 
 
+def _foreign_endpoint_allowed():
+    return os.environ.get(ALLOW_FOREIGN_ENV, "").strip() == "1"
+
+
+def _note_foreign_override(kind, port, pid, program):
+    """放行外来端点时在 stderr 留痕（每次一行，点名端口与 pid）。"""
+    print(f"dpctl: 警告：{kind} 端口 {port} 被其他进程占用（pid {pid}，{program}）；"
+          f"{ALLOW_FOREIGN_ENV}=1，已放行", file=sys.stderr, flush=True)
+
+
 def guest_endpoint_check(kind):
     """连接客机前确认端口属主：不是本项目已验证 QEMU 就抛 ForeignEndpoint。
 
-    属主未知或本项目没有记录的 QEMU → 放行并记日志。
+    T3.4 收紧（A2）：
+    * own 存在：属主里有外来 pid → 拒绝；属主未知 → 放行并记日志；
+    * own 不存在、端口上有监听者 → 拒绝（旧规则是放行，会连进别人的客机）；
+    * own 不存在、端口无监听者 → 不拦（让连接自然失败）；
+    * 属主未知 → 放行并记日志；
+    * DICTPEN_ALLOW_FOREIGN_ENDPOINT=1 → 放行，并在 stderr 每次打一行警告。
     """
     if kind not in ("ssh", "serial"):
         raise ValueError(f"unknown endpoint kind: {kind!r}")
     port = SSH_PORT if kind == "ssh" else SERIAL_PORT
     own = own_qemu_pid()
-    if own is None:
-        log.warning("guest_endpoint_check(%s): 本项目没有记录的 QEMU，放行端口 %s",
-                    kind, port)
-        return
     owners = _snapshot_port(port)
     if owners is None:
         log.warning("guest_endpoint_check(%s): 无法判断端口 %s 的归属，放行",
                     kind, port)
         return
+    if own is None:
+        if not owners:                     # 没人听：不拦，让连接自然失败
+            return
+        owner = owners[0]
+        if _foreign_endpoint_allowed():
+            _note_foreign_override(kind, port, owner.pid, owner.program)
+            return
+        raise ForeignEndpoint(kind, port, owner.pid, owner.program,
+                              own_known=False)
     for owner in owners:
-        if owner.pid != own:
-            raise ForeignEndpoint(kind, port, owner.pid, owner.program)
+        if owner.pid == own:
+            continue
+        if _foreign_endpoint_allowed():
+            _note_foreign_override(kind, port, owner.pid, owner.program)
+            return
+        raise ForeignEndpoint(kind, port, owner.pid, owner.program)
 
 
 def _shq(s):
@@ -1537,17 +1595,22 @@ exec sh ./run-amr.sh "$amr" "$@"
         return 1
 
 
-def _preflight_project_ports():
-    """启动前一次 listeners 快照检查全部本项目端口；返回 (ok, message)。"""
+def _preflight_project_ports(ports=None):
+    """启动前一次 listeners 快照检查「将要绑定」的端口；返回 (ok, message)。
+
+    ``ports`` 由 `project_ports_for(args)` 给出（T3.4 B4）；不给时退化为
+    PROJECT_PORTS（CLI 之外的报告用，不用于拦截）。
+    """
+    ports = tuple(ports if ports is not None else PROJECT_PORTS)
     own = own_qemu_pid()
-    snap = procutil.listeners([port for _label, port in PROJECT_PORTS])
+    snap = procutil.listeners([port for _label, port in ports])
     if snap is None:
-        for label, port in PROJECT_PORTS:
+        for label, port in ports:
             log.warning("启动前预检：无法判断 %s 端口 %s 的归属，已放行", label, port)
         return True, ""
     conflicts = []
     own_hits = []
-    for label, port in PROJECT_PORTS:
+    for label, port in ports:
         for owner in snap.get(port, []):
             if own is not None and owner.pid == own:
                 own_hits.append((label, port, owner))
@@ -1600,7 +1663,7 @@ def cmd_up(args):
     if args.amr or args.runtime_dir:
         print("dpctl: --amr 可用于 --mode bwrap 或 --mode miniapp；--runtime-dir 仅用于 --mode miniapp。", file=sys.stderr)
         return 2
-    ok, preflight_msg = _preflight_project_ports()
+    ok, preflight_msg = _preflight_project_ports(project_ports_for(args))
     if not ok:
         print(preflight_msg)
         return 1
