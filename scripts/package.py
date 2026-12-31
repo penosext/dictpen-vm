@@ -40,8 +40,10 @@ INCLUDE_FILES = ["README.md", ".gitignore", ".gitattributes",
 # 固件包只带"描述"，不带固件派生的二进制（那些和镜像一样归有道，且很大）。
 # 具体带哪些由**包自己**说了算：`pack.toml` 的 `[dist].include` 追加，缺省是
 # packlib.DIST_DEFAULT 那四项。见 packlib.dist_plan()。
-SKIP_DIRS = {"__pycache__", ".git", ".idea", ".vscode"}
-SKIP_EXT = {".pyc", ".pyo", ".img", ".deb", ".pem", ".key", ".iso", ".zip"}
+SKIP_DIRS = {"__pycache__", ".git", ".idea", ".vscode", "node_modules", ".venv", ".pytest_cache"}
+SKIP_EXT = {".pyc", ".pyo", ".img", ".deb", ".pem", ".key", ".iso", ".zip",
+            ".pfx", ".p12", ".qcow", ".qcow2", ".vmdk", ".vhd", ".vhdx",
+            ".log", ".tmp", ".bak", ".cpio"}
 
 # 自检：这些东西出现在包里就是事故
 FORBIDDEN = [("id_*", "SSH 私钥"), ("*.pem", "证书/密钥"), ("*.key", "私钥"),
@@ -63,12 +65,15 @@ def wanted(relpath, dp, full=False):
     parts = relpath.replace("\\", "/").split("/")
     if any(p in SKIP_DIRS for p in parts):
         return False
-    if os.path.splitext(relpath)[1].lower() in SKIP_EXT:
+    ext = os.path.splitext(relpath)[1].lower()
+    if ext in SKIP_EXT or parts[-1].lower().endswith(".cpio.gz"):
+        return False
+    if parts[0] == "packs" and (ext == ".raw" or
+                               (len(parts) >= 3 and parts[2].lower() == "images")):
+        # 用户自行提取的固件可能没有后缀。测试套件在别处有终端 .raw 样本。
         return False
     if full and parts[0] == "packs":
-        # 全量包：带整套适配文件；镜像/外部软件包/状态盘仍由 SKIP_EXT 与下面这条挡住
-        base = parts[-1]
-        return not (base == "state.img" or base.endswith(".cpio.gz"))
+        return True
     if parts[0] == "packs":                      # 只带包描述，见 packlib.dist_plan()
         if len(parts) < 2:
             return False
@@ -174,14 +179,16 @@ def main():
             if arc.endswith(".sh"):
                 # Windows 上没有可执行位；Linux 包里的 .sh 要能直接 ./run-vm.sh
                 zi = zipfile.ZipInfo.from_file(src, arcname=arc)
-                zi.external_attr = (0o100755 << 16) | 0o644
+                zi.create_system = 3  # Unix，确保 Linux 解压 Windows 生成的包时识别权限
+                zi.external_attr = 0o100755 << 16
                 with open(src, "rb") as f:
                     z.writestr(zi, f.read(), compress_type=zipfile.ZIP_DEFLATED,
                                compresslevel=9)
             else:
                 z.write(src, arcname=arc)
     size = os.path.getsize(out)
-    sha = hashlib.sha256(open(out, "rb").read()).hexdigest()
+    with open(out, "rb") as src:
+        sha = hashlib.file_digest(src, "sha256").hexdigest()
     print(f"\n{out}\n  {size / 1024:.0f} KB  sha256={sha}")
     return 0
 
