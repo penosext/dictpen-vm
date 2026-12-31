@@ -126,6 +126,7 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
         self._readonly = False
         self._bwrap_view = None
         self._close_after_bwrap = False
+        self._closing = False
         self._terminal_open = False
         self._terminal_height = 240
         self._terminal_prev_focus = None
@@ -413,7 +414,7 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
         后台线程读、在 UI 线程写同一份"上次的桥/持有者 pid" —— 那是数据竞争。
         宁可少采一轮，也不要两轮同时改状态。
         """
-        if self._probe_busy or self._minimized or self._saving_snapshot:
+        if self._closing or self._probe_busy or self._minimized or self._saving_snapshot:
             return
         self._probe_busy = True
         threading.Thread(target=self._probe_worker, name="probe", daemon=True).start()
@@ -421,6 +422,8 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
     def _probe_worker(self) -> None:
         try:
             pr = P.collect(harness.probe_transport)
+            if self._closing or self._saving_snapshot:
+                return
             other = harness.qmp_owner(exclude_pid=os.getpid())
             sig = R.Signals(
                 # 首次只检查文件是否存在，在探针线程内等这次扫描完成。
@@ -438,12 +441,13 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
                 prev_bridge_pids=self._prev_bridge_pids,
                 prev_holder_pid=self._prev_holder_pid,
             )
-            self.bridge.decision.emit((sig, pr))
+            if not self._closing:
+                self.bridge.decision.emit((sig, pr))
         finally:
             self._probe_busy = False
 
     def _on_decision(self, payload) -> None:
-        if self._saving_snapshot:
+        if self._closing or self._saving_snapshot:
             return
         sig, pr = payload
         dec = R.decide(sig)
@@ -747,6 +751,10 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
             self._bwrap_view.stop()
             event.ignore()
             return
+        # 关窗时可能仍在等 SSH。丢弃迟到的探针回执，避免 Qt 退出后发信号。
+        self._closing = True
+        for timer in (self._probe_timer, self._serial_timer, self._rate_timer):
+            timer.stop()
         job = getattr(self, "_shell_job", None)
         if job is not None:
             job.cancel()

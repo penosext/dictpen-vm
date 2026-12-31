@@ -154,6 +154,21 @@ class DevDialogTests(WindowTestBase):
         self.assertTrue(self.win.btn_pack.isEnabled())
         self.assertIn("无开发快照", self.win.statusBar().currentMessage())
 
+    def test_late_probe_after_close_does_not_emit_or_restart(self):
+        win = self.win
+        received = Mock()
+        win.bridge.decision.connect(received)
+        win._probe_busy = False
+        with patch("vmgui.console.window.P.collect", side_effect=lambda _: win.close()):
+            win._probe_worker()
+        received.assert_not_called()
+        self.assertFalse(win._probe_busy)
+        with patch("vmgui.console.window.threading.Thread") as thread:
+            win._kick_probe()
+            thread.assert_not_called()
+        win._on_decision(None)  # queued before closing
+        self.assertFalse(win._probe_timer.isActive())
+
     def test_close_signals_monitor(self):
         job = Mock()
         self.win._dev_job = job

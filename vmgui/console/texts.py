@@ -1066,7 +1066,7 @@ def machine_identity_note(ap_text, sn_tail, uuid_tail):
 
 def machine_adapt_ok(entry_total):
     """体检通过：entry_total 为整数条数。"""
-    return f'应用体检：注册表 {entry_total} 条，app.js.bin 与注册表声明的图标逐条都在盘上'
+    return f'应用体检：注册表 {entry_total} 条，入口文件和注册表声明的图标逐条都在盘上'
 
 
 def machine_adapt_broken(entry_total, bad_count, app_ids):

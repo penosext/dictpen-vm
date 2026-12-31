@@ -42,7 +42,13 @@ BEGIN { FS = "\"appid\": \"" }
     if (ip == "") { miss = "?" }
     else {
       f = ip "/app.js.bin"
-      if ((getline ln < f) <= 0) { miss = f } else { close(f) }
+      # 预置包用字节码，开发包也可以直接包含 app.js。
+      have = (getline ln < f); close(f)
+      if (have <= 0) {
+        src = ip "/app.js"
+        if ((getline ln < src) <= 0) { miss = f }
+        close(src)
+      }
       if (miss == "" && ic != "") { g = ip "/" ic; if ((getline ln2 < g) <= 0) { miss = g } ; close(g) }
     }
     if (miss != "") { bad++; if (bad <= max) { ids = ids " " a; at = at " " miss } }

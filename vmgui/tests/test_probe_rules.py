@@ -624,6 +624,21 @@ class TestAppAdaptAwkProgram(unittest.TestCase):
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
+    def test_source_amr_has_a_valid_entry_and_still_needs_declared_icons(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = d.replace("\\", "/") + "/"
+            with open(root + "app.js", "wb") as f:
+                f.write(b"console.log(1)")
+            reg = '{"packages": [%s, %s]}' % (self._entry("111", "", root),
+                                             self._entry("222", "missing.png", root))
+            result = self._run(reg)
+            self.assertEqual((result["apps"], result["apps_bad"]), ("2", "1"))
+            self.assertEqual(result["apps_ids"].split(), ["222"])
+            self.assertIn("missing.png", result["apps_at"])
+            with open(root + "app.js", "wb"):
+                pass
+            self.assertEqual(self._run(reg)["apps_bad"], "2")
+
     def test_missing_files_are_counted(self):
         d = tempfile.mkdtemp().replace("\\", "/")
         try:

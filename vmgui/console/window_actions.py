@@ -127,7 +127,8 @@ class ActionsMixin:
             rc, out = harness.save_fast(pack, for_miniapp=for_miniapp, force=force)
         except Exception as exc:
             rc, out = 1, str(exc)
-        self.bridge.dpctl.emit(T.STATUS_ACTION_SAVE_SNAPSHOT_LOG, rc, out)
+        if not self._closing:
+            self.bridge.dpctl.emit(T.STATUS_ACTION_SAVE_SNAPSHOT_LOG, rc, out)
 
     def _stop_clicked(self) -> None:
         self._stop_developer()

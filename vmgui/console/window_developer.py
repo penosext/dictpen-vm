@@ -122,17 +122,22 @@ class DeveloperMixin:
         self._started_at = time.time()
         self._dev_message("正在编译并启动小程序…" if inputs.source else "正在从快照启动小程序…")
 
+        def receive(line):
+            if not self._closing:
+                self.bridge.dev_line.emit(job, line)
+
         def work():
             try:
-                rc, detail = job.run(lambda line: self.bridge.dev_line.emit(job, line))
+                rc, detail = job.run(receive)
             except Exception as exc:
                 rc, detail = 1, str(exc)
-            self.bridge.dev_exit.emit(job, rc, detail)
+            if not self._closing:
+                self.bridge.dev_exit.emit(job, rc, detail)
 
         threading.Thread(target=work, name="console-miniapp", daemon=True).start()
 
     def _on_dev_line(self, job, line):
-        if job is not self._dev_job:
+        if self._closing or job is not self._dev_job:
             return
         if line.startswith("AMR: 正在监视"):
             line = "自动重载已开启。工具栏「停止重载」可结束监视并保留整机。"
@@ -155,7 +160,7 @@ class DeveloperMixin:
             self.statusBar().showMessage(line, 7000)
 
     def _on_dev_exit(self, job, rc, detail):
-        if job is not self._dev_job:
+        if self._closing or job is not self._dev_job:
             return
         self._dev_job = None
         if self._dev_starting:
