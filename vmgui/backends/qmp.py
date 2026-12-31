@@ -517,7 +517,7 @@ class QmpBackend:
         # 重连会清空 _size，在首帧到达前，积压的松手仍对应窗口上次显示的画面。
         if size is None and self._last_frame is not None:
             size = (self._last_frame.width, self._last_frame.height)
-        drag = False
+        left_edge = drag = False
         for i, (kind, args) in enumerate(pending):
             if kind == "key":
                 code, down, _mods = args
@@ -526,9 +526,12 @@ class QmpBackend:
                                         "key": {"type": "number", "data": code}}})
             else:
                 x, y, buttons, absolute = args
-                # QEMU 在一条 input-send-event 的末尾发 SYN_REPORT。触摸桥
-                # 收到松手会清掉尚未上报的移动，拖动和松手同批时要在这里分开。
-                if drag and not (buttons & BUTTON_LEFT):
+                # 每条 input-send-event 末尾才有 SYN_REPORT，触摸桥只看这一刻
+                # 的按钮和坐标。即使抓帧期间积压了整个手势，也要分开发按下、
+                # 拖动、松手；连点时还要在下次按下前单独上报松手。
+                held = bool(buttons & BUTTON_LEFT)
+                edge = held != bool(self._buttons & BUTTON_LEFT)
+                if (left_edge and (held or edge)) or (drag and edge):
                     try:
                         self._conn.execute("input-send-event", {"events": events})
                     except (QmpError, OSError):
@@ -537,9 +540,9 @@ class QmpBackend:
                             self._queue.extendleft(reversed(pending[i:]))
                         raise
                     events = []
-                    drag = False
-                if kind == "motion" and buttons & BUTTON_LEFT:
-                    drag = True
+                    left_edge = drag = False
+                left_edge |= edge
+                drag |= held and not edge
                 events.extend(self._pointer_events(x, y, buttons, absolute, size))
         if events:
             self._conn.execute("input-send-event", {"events": events})

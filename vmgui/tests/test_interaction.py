@@ -162,8 +162,11 @@ class QmpTiming(unittest.TestCase):
         self.assertTrue(b._drain_input())
         self.assertFalse(b._drain_input())
         packets = [call.args[1]["events"] for call in b._conn.execute.call_args_list]
-        self.assertEqual(len(packets), 2)
-        events = packets[0] + packets[1]
+        self.assertEqual(len(packets), 3)
+        self.assertEqual([[e["data"]["value"] for e in packet
+                           if e["type"] == "abs" and e["data"]["axis"] == "x"] for packet in packets],
+                         [[1], [100, 101], [102, 104]])
+        events = [event for packet in packets for event in packet]
         self.assertEqual([e["data"]["value"] for e in events
                           if e["type"] == "abs" and e["data"]["axis"] == "x"],
                          [1, 100, 101, 102, 104])
@@ -219,16 +222,34 @@ class QmpTiming(unittest.TestCase):
         self.assertEqual([e["data"]["down"] for e in events if e["type"] == "key"],
                          [False, True, False])
 
-    def test_tap_without_drag_keeps_one_packet(self):
+    def test_queued_taps_preserve_each_button_edge(self):
         b = self.backend
+        b._size = (qmp.ABS_MAX, qmp.ABS_MAX)
         b.pointer(18, 18, 0, True)
-        b.pointer(18, 18, 1, True)
-        b.pointer(18, 18, 0, True)
+        for x in (18, 77):
+            b.pointer(x, 18, 1, True)
+            b.pointer(x, 18, 0, True)
+        self.assertTrue(b._drain_input())
+        self.assertFalse(b._drain_input())
+        packets = [call.args[1]["events"] for call in b._conn.execute.call_args_list]
+        self.assertEqual([[e["data"]["down"] for e in p if e["type"] == "btn"] for p in packets],
+                         [[True], [False], [True], [False]])
+        self.assertEqual([[e["data"]["value"] for e in p if e["type"] == "abs"][-2:]
+                          for p in packets], [[18, 18], [18, 18], [77, 18], [77, 18]])
+
+    def test_failed_down_leaves_release_in_front_of_next_press(self):
+        b = self.backend
+        b.pointer(13, 42, 1, True)
+        b.pointer(13, 42, 0, True)
+        b._conn.execute.side_effect = OSError("断连")
+        with self.assertRaises(OSError):
+            b._drain_input()
+        b._conn.execute.reset_mock(side_effect=True)
+        b.pointer(88, 90, 1, True)
         b._drain_input()
-        b._conn.execute.assert_called_once()
-        events = b._conn.execute.call_args.args[1]["events"]
-        self.assertEqual([e["data"]["down"] for e in events if e["type"] == "btn"],
-                         [True, False])
+        packets = [call.args[1]["events"] for call in b._conn.execute.call_args_list]
+        self.assertEqual([[e["data"]["down"] for e in p if e["type"] == "btn"] for p in packets],
+                         [[False], [True]])
 
     def test_release_outside_resized_image_keeps_valid_axes(self):
         b = self.backend
