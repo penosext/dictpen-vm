@@ -1,5 +1,8 @@
 """构建基础 initramfs 时只遍历一次模块目录。无需内核、固件或正在运行的虚拟机。"""
+import contextlib
 import importlib.util
+import io
+import tempfile
 import os
 from pathlib import Path
 import sys
@@ -17,6 +20,23 @@ class ModuleLookup(unittest.TestCase):
         cls.builder = importlib.util.module_from_spec(spec)
         with mock.patch.dict(sys.modules, {"packlib": packlib}):
             spec.loader.exec_module(cls.builder)
+
+    def test_report_only_suppresses_confirmed_builtins_and_optional_crc(self):
+        names = ["virtio.ko", "crc32c_arm64.ko", "crc32c_generic.ko", "ext4.ko"]
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(self.builder, "MODULES", names):
+            def report(found):
+                err, out = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.builder.report_missing_modules(found, root)
+                return err.getvalue().splitlines(), out.getvalue()
+
+            self.assertEqual(len(report({})[0]), 4)
+            Path(root, "modules.builtin").write_text("kernel/drivers/virtio/virtio.ko\n")
+            warnings, info = report({"crc32c_generic.ko": "generic"})
+            self.assertEqual(warnings, ["warn: module ext4.ko not found"])
+            self.assertIn("kernel includes virtio.ko", info)
+            self.assertIn("generic CRC32C", info)
+            self.assertIn("warn: module crc32c_arm64.ko not found", report({})[0])
 
     def test_single_walk_keeps_first_exact_match_and_omits_missing(self):
         tree = [

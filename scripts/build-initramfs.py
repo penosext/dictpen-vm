@@ -88,6 +88,25 @@ def find_modules(moddir, names):
     return paths
 
 
+def report_missing_modules(modules, version_dir):
+    """Report real gaps separately from built-ins and optional acceleration."""
+    try:
+        with open(os.path.join(version_dir, "modules.builtin"), encoding="utf-8") as src:
+            builtin = {os.path.basename(line.strip()) for line in src}
+    except (OSError, UnicodeError):
+        builtin = set()
+    for name in MODULES:
+        if name in modules:
+            continue
+        if name in builtin:
+            print(f"kernel includes {name}")
+        elif name == "crc32c_arm64.ko" and ("crc32c_generic.ko" in modules
+                                           or "crc32c_generic.ko" in builtin):
+            print("using generic CRC32C support (optional crc32c_arm64.ko absent)")
+        else:
+            print(f"warn: module {name} not found", file=sys.stderr)
+
+
 def add_dir(name, mode=0o755):
     entries.append((name, mode | 0o40000, b"", 2))
 
@@ -182,9 +201,9 @@ def main():
         print("packed iptables-legacy (aarch64) for the AP uplink")
 
     modules = find_modules(MODDIR, MODULES)
+    report_missing_modules(modules, os.path.join(MODDIR, ver))
     for m in MODULES:
         if m not in modules:
-            print(f"warn: module {m} not found", file=sys.stderr)
             continue
         rel = os.path.relpath(modules[m], MODDIR)  # <ver>/kernel/.../<m>.ko
         acc = "lib/modules"
