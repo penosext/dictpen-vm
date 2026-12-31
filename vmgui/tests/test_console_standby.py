@@ -47,9 +47,27 @@ class StandbyWindow(WindowTestBase):
             pause.assert_called_once_with(True)
             force.assert_not_called()
         self.assertTrue(win.chk_pause.isChecked() and win.chk_pause.isEnabled())
-        self.assertTrue(win.pages.isEnabled() and win.act_terminal.isEnabled())
+        self.assertTrue(win.drawer.isEnabled() and win.act_terminal.isEnabled())
         self.assertFalse(win._standby)
         self.assertIs(win.stack.currentWidget(), win.canvas)
+
+    def test_standby_page_button_wakes_from_a_reopened_console(self):
+        win = self.make_window(running=False)
+        with patch.object(harness, "standby_pid", return_value=592):
+            win._on_decision((R.Signals(vm_running=True, standby_pid=592), P.Probe()))
+        self.assertIs(win.stack.currentWidget(), win.empty)
+        wake = win.empty.row_lay.itemAt(0).widget()
+        self.assertEqual(wake.text(), "唤醒整机")
+        self.assertTrue(wake.isEnabled())
+        self.assertFalse(win.drawer.isEnabled())
+        with patch.object(harness, "change_standby", return_value=(0, "ok")) as change, \
+                patch.object(harness, "standby_pid", return_value=None), \
+                patch("vmgui.console.window_actions.threading.Thread") as worker:
+            wake.click()
+            worker.call_args.kwargs["target"]()
+            change.assert_called_once_with(592, resume=True)
+        self.assertFalse(win._standby or win._busy)
+        self.assertTrue(win.drawer.isEnabled())
 
     def test_wake_targets_the_displayed_pid_and_rejects_late_reply(self):
         win = self.win

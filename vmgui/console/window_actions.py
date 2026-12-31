@@ -147,7 +147,8 @@ class ActionsMixin:
         self.session.set_paused(standby or self._paused or self._auto_paused)
         self._refresh_rate_label()
         self.chk_pause.setEnabled(not standby)
-        self.pages.setEnabled(not standby)
+        # 唤醒入口和画布共用中间页，只锁定可向客机发命令的侧栏和终端。
+        self.drawer.setEnabled(not standby)
         self.terminal_panel.setEnabled(not standby)
         self.act_terminal.setEnabled(not standby)
         if standby:
