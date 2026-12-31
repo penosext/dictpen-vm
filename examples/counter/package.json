@@ -1,0 +1,10 @@
+{
+  "name": "VM_Lab",
+  "version": "1.0.2",
+  "appid": "8000001246507011",
+  "description": "Test the update cycle",
+  "quickjs": {
+    "version": "20200705",
+    "bigNum": false
+  }
+}

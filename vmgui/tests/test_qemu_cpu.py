@@ -61,7 +61,7 @@ class TestInteractiveQemu(unittest.TestCase):
     def test_scope_and_overrides(self):
         proc = Mock(_handle=456)
         proc.poll.return_value = None
-        with patch.object(cpu.os, "name", "nt"), patch.dict(cpu.os.environ, {}, clear=True), \
+        with patch.object(cpu.os, "name", "nt"), patch.object(cpu.os, "environ", {}), \
                 patch.object(cpu.ct, "WinDLL", create=True) as kernel:
             kernel.return_value = self.kernel()
             self.assertFalse(cpu.prefer_interactive(proc, developer=False))

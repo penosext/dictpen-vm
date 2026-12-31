@@ -3173,7 +3173,12 @@ class TestSharedPayload(unittest.TestCase):
                 self.assertTrue(os.path.isfile(src), src)
             seen[name] = staged
         self.assertEqual(seen["p5"], seen["x3s342"], "两包应指向同一份共享载荷")
-        self.assertEqual(packlib._shared_tops(packlib.load_pack("p5")), ["_shared"])
+        for name in ("p5", "x3s342"):
+            self.assertEqual(packlib._shared_files(packlib.load_pack(name)),
+                             [os.path.join("_shared", item) for item in ("weston.tar", "weston9.tar")])
+        for name in ("a6pro", "a7p", "a7pro"):
+            self.assertEqual(packlib._shared_files(packlib.load_pack(name)),
+                             [os.path.join("_shared", "portrait.sh")])
 
 
 class TestScanLaunchOption(unittest.TestCase):

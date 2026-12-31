@@ -34,7 +34,9 @@ INCLUDE_DIRS = ["scripts", "vmgui", "docs", "deps"]
 INCLUDE_FILES = ["README.md", ".gitignore", ".gitattributes",
                  "run-vm.cmd", "stop-vm.cmd", "ssh-vm.cmd", "console.cmd", "vm-console.cmd",
                  "run-vm.sh", "stop-vm.sh", "ssh-vm.sh", "console.sh", "vm-console.sh",
-                 "downloads/releases.json"]
+                 "downloads/releases.json", "requirements.txt",
+                 "examples/counter/package.json", "examples/counter/src/app.js",
+                 "examples/counter/src/app.json", "examples/counter/src/pages/index/index.vue"]
 # 固件包只带"描述"，不带固件派生的二进制（那些和镜像一样归有道，且很大）。
 # 具体带哪些由**包自己**说了算：`pack.toml` 的 `[dist].include` 追加，缺省是
 # packlib.DIST_DEFAULT 那四项。见 packlib.dist_plan()。

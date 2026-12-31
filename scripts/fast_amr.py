@@ -184,7 +184,7 @@ def _launch_open(dp, pid, source):
     return appid
 
 
-def launch(dp, proc, path, watcher=None):
+def launch(dp, proc, path, watcher=None, *, stop=None):
     """Use one host-verified SSH connection for install and start."""
     from amr_watch import BuildWatch
     from fast_ssh import Session
@@ -193,21 +193,26 @@ def launch(dp, proc, path, watcher=None):
         build = watcher if watcher is not None else BuildWatch(path)
         # A one-off upload may use a firmware-specific archive format.
         with build.payload(initial=True, require_zip=watcher is not None) as source:
+            if stop is not None and stop.is_set():
+                return None
             appid = session.submit(source)
         print(f"miniapp_cli 已确认启动 appid={appid}", flush=True)
         if watcher is not None:
-            watch(proc, watcher, session.submit, pid_file=dp.PID_FILE)
+            watch(proc, watcher, session.submit, pid_file=dp.PID_FILE, stop=stop)
         return appid
     finally:
         session.close()
 
 
-def watch(proc, watcher, submit, *, pid_file):
+def watch(proc, watcher, submit, *, pid_file, stop=None):
     """The original QEMU process handle bounds the lifetime of this CLI watcher."""
     import vm_standby
 
     def wait(seconds):
-        if seconds:
+        if stop is not None:
+            if stop.wait(seconds):
+                return True
+        elif seconds:
             time.sleep(seconds)
         return proc.poll() is not None
 

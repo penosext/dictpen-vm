@@ -1775,6 +1775,35 @@ def _use_raw_initrd(args, mem, reserve_mb):
 
 
 def cmd_up(args, *, boot_work=nullcontext):
+    project = getattr(args, "project", None)
+    sdk = getattr(args, "sdk", None)
+    if project is not None or sdk is not None:
+        if (not project or not sdk or not args.fast or args.mode != "system" or
+                args.amr or args.watch_amr or args.watch_amr_atomic or args.fresh or
+                args.runtime_dir or args.direct_init or args.dev_session or args.reuse):
+            print("dpctl: 源码模式需要 up --fast --project DIR --sdk DIR，"
+                  "会自动监视工程，请省略 --amr 和其他启动模式。", file=sys.stderr)
+            return 2
+    elif not getattr(args, "until_eof", False):
+        return _up(args, boot_work=boot_work)
+    elif not (args.fast and args.mode == "system" and args.amr and
+              (args.watch_amr or args.watch_amr_atomic)):
+        print("dpctl: --until-eof 需要整机源码模式或整机 AMR 监视。", file=sys.stderr)
+        return 2
+
+    import watch_source
+    try:
+        return watch_source.run_session(
+            args, lambda launch, stop: _up(launch, boot_work=boot_work, stop=stop),
+            interactive=boot_work is not nullcontext)
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"dpctl: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+def _up(args, *, boot_work, stop=None):
     if getattr(args, "raw_initrd", None) is not None and (args.mode != "system" or args.fast):
         print("dpctl: --raw-initrd / --no-raw-initrd 只适用于整机冷启动。", file=sys.stderr)
         return 2
@@ -2055,6 +2084,8 @@ def cmd_up(args, *, boot_work=nullcontext):
                 "-D", os.path.join(VM, "trace.log")]
     if os.environ.get("DICTPEN_LOADVM"):
         cmd += ["-loadvm", os.environ["DICTPEN_LOADVM"]]
+    if stop is not None and stop.is_set():
+        return 0
     log = open(QEMU_LOG, "ab")
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if is_windows() else 0
     proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT,
@@ -2099,7 +2130,7 @@ def cmd_up(args, *, boot_work=nullcontext):
         start_pointer()
     if args.amr:
         try:
-            fast_amr.launch(sys.modules[__name__], proc, amr, watcher)
+            fast_amr.launch(sys.modules[__name__], proc, amr, watcher, stop=stop)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"dpctl: 快照内启动小程序失败，{exc}。可用 dpctl status 检查整机。", file=sys.stderr)
             return 1
@@ -3280,6 +3311,10 @@ def main(*, standalone=False):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("up", help="start the VM (GUI + persistent state disk)")
+    p.add_argument("--project", metavar="DIR", help="整机 --fast 下编译并监视可信任的 MiniApp 工程")
+    p.add_argument("--sdk", metavar="DIR", help="本机 aiot-vue-cli 1.0.32 的包目录，配合 --project 使用")
+    p.add_argument("--until-eof", action="store_true",
+                   help="标准输入管道关闭时停止整机小程序监视，保留虚拟机")
     p.add_argument("--watch-amr-atomic", action="store_true",
                    help="整机 --fast 下监视 AMR，仅供写完临时包再原子替换的构建器，逐项校验后重载")
     p.add_argument("--mode", choices=["system", "miniapp", "bwrap"], default="system",
@@ -3493,7 +3528,7 @@ def main(*, standalone=False):
     try:
         # Never change scheduling in an embedding process or a running watcher.
         if (standalone and args.func is cmd_up and args.mode == "system"
-                and args.fast and args.amr and is_windows()):
+                and args.fast and (args.amr or args.project) and is_windows()):
             from qemu_cpu import interactive_boot_work
             return cmd_up(args, boot_work=interactive_boot_work)
         return args.func(args)

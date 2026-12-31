@@ -13,7 +13,9 @@ DP = harness.DPCTL
 
 class BootOptions(unittest.TestCase):
     def test_auto_initrd_reserves_state_and_falls_back_on_small_vms(self):
-        with patch.dict(os.environ, {"DICTPEN_LOADVM": "", "DICTPEN_SNAPSHOT": ""}), \
+        # Windows 的 CRT 还原空值时会删除变量。只替换 Python 的查询表，
+        # 避免影响后续子进程继承的 Git 等工具的环境。
+        with patch.object(os, "environ", {"DICTPEN_LOADVM": "", "DICTPEN_SNAPSHOT": ""}), \
                 patch.object(DP.shutil, "disk_usage") as usage:
             args = SimpleNamespace(fast=False, raw_initrd=None)
             usage.return_value = SimpleNamespace(free=3072 * 1024**2)
@@ -55,9 +57,9 @@ class BootOptions(unittest.TestCase):
         with patch.object(DP.shutil, "disk_usage", side_effect=AssertionError):
             self.assertFalse(DP._use_raw_initrd(args, "2G", 0))
             args.fast = False
-            with patch.dict(os.environ, {"DICTPEN_SNAPSHOT": "1"}):
+            with patch.object(os, "environ", {"DICTPEN_SNAPSHOT": "1"}):
                 self.assertFalse(DP._use_raw_initrd(args, "2G", 0))
-            with patch.dict(os.environ, {"DICTPEN_LOADVM": "home"}):
+            with patch.object(os, "environ", {"DICTPEN_LOADVM": "home"}):
                 self.assertFalse(DP._use_raw_initrd(args, "2G", 0))
 
     def test_cold_options_rejected_before_fast_or_app_launch(self):
