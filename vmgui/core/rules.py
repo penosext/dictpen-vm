@@ -21,6 +21,7 @@ from . import probe as P
 # ---- view（接管视图的资格）------------------------------------------------- #
 VIEW_NONE = "none"
 VIEW_NO_PACK = "no-pack"        # #1 还没有可用的固件
+VIEW_STANDBY = "standby"        # 本项目整机保留内存并暂停执行
 VIEW_VM_DOWN = "vm-down"        # #2 虚拟机没在跑
 VIEW_BOOTING = "booting"        # 有 pid、还没 shell / 笔的界面还没接上 —— §5「不许做进度条」
 VIEW_QMP_BUSY = "qmp-busy"      # #4b 另一个实例正在显示画面（QMP 只服务一个客户端）
@@ -88,6 +89,7 @@ class Signals:
     # 判出"桥重启过"；记集合才只对"桥真的换了"敏感。
     prev_bridge_pids: Optional[tuple] = None
     prev_holder_pid: Optional[int] = None
+    standby_pid: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,8 @@ def _find(name: str, packs: list) -> dict:
 
 def decide(sig: Signals) -> Decision:
     """一次判定出两层。view 只占一条，flags 可以同时有好几条（Q29：不在 view 上吞掉）。"""
+    if sig.vm_running and sig.standby_pid:
+        return Decision(VIEW_STANDBY, vars={"pid": sig.standby_pid})
     values = sig.probe
     chosen = _find(sig.pack, sig.packs) if sig.pack else {}
     pack_bad = bool(sig.packs_known and sig.pack and not pack_ready(chosen))

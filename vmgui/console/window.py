@@ -123,6 +123,8 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
         self._sess_state = ""
         self._busy = False
         self._init_developer()
+        self._standby = False
+        self._switching_standby = False
         self._readonly = False
         self._bwrap_view = None
         self._close_after_bwrap = False
@@ -421,7 +423,9 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
 
     def _probe_worker(self) -> None:
         try:
-            pr = P.collect(harness.probe_transport)
+            # 待机时客机不会处理 SSH 或串口请求。只读宿主侧的进程和待机标记。
+            standby_pid = harness.standby_pid()
+            pr = P.Probe() if standby_pid else P.collect(harness.probe_transport)
             if self._closing or self._saving_snapshot:
                 return
             other = harness.qmp_owner(exclude_pid=os.getpid())
@@ -432,6 +436,7 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
                 packs_known=harness.packs_known(),
                 pack=self.pack or "",
                 vm_running=harness.vm_running(),
+                standby_pid=standby_pid,
                 frames_ok=self.canvas.has_frame,
                 other_owner=other or "",
                 serial_state_error=harness.serial_state_unavailable(),
@@ -447,9 +452,13 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
             self._probe_busy = False
 
     def _on_decision(self, payload) -> None:
-        if self._closing or self._saving_snapshot:
+        if self._closing or self._saving_snapshot or self._switching_standby:
             return
         sig, pr = payload
+        if sig.standby_pid != harness.standby_pid():
+            # 请求在传输途中完成，不能用旧的“运行中”画面盖掉待机提示，反之亦然。
+            self._kick_probe()
+            return
         dec = R.decide(sig)
         # 本轮的记忆写回（F4：桥记**集合**；#25 的 pid 事件只作信息位）
         if dec.next_bridge_pids:
@@ -477,6 +486,7 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
         else:
             self.empty.set_content(self._empty_content(dec))
             self.stack.setCurrentWidget(self.empty)
+        self._sync_standby(dec)
         self.act_start.setEnabled(self._can_start(dec))
         self._developer_button(self._can_start(dec))
         running = dec.view not in (R.VIEW_VM_DOWN, R.VIEW_NO_PACK)
@@ -503,13 +513,13 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
         self.btn_fresh.setEnabled(not running and not self._busy and size > 0)
         self.act_shot.setEnabled(self.canvas.has_frame)
         # 应急键与存图同一条件：得有画面才点得着；只读视图不注入任何输入
-        self.act_escape.setEnabled(self.canvas.has_frame and not self._readonly)
+        self.act_escape.setEnabled(self.canvas.has_frame and not self._readonly and not self._standby)
         self._note_flags(dec)
 
     def _can_start(self, dec: R.Decision) -> bool:
         if self._busy or self._dev_job is not None:
             return False
-        if dec.view in (R.VIEW_NONE, R.VIEW_BOOTING, R.VIEW_QMP_BUSY):
+        if dec.view in (R.VIEW_NONE, R.VIEW_BOOTING, R.VIEW_QMP_BUSY, R.VIEW_STANDBY):
             return False                    # VM 已经在跑（哪怕画不出来 / 被别的实例占着）
         if not self._packs:                 # #28：缺镜像时不许出现「启动」
             return False
@@ -600,6 +610,9 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
 
     def _empty_content(self, dec: R.Decision):
         v = dec.vars
+        if dec.view == R.VIEW_STANDBY:
+            return ("整机待机", "待机时保留内存和端口。唤醒可继续当前会话。\n退出 QEMU 会结束会话。",
+                    [("唤醒整机", self._standby_clicked)])
         if dec.view == R.VIEW_NO_PACK:
             if not self._packs:
                 return (T.EMPTY_NO_IMAGE_TITLE,
@@ -692,7 +705,7 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
                 if self._auto_paused:
                     self._auto_paused = False
                     self._gap_discard = True
-                    self.session.set_paused(self._paused)
+                    self.session.set_paused(self._paused or self._standby)
                     self._refresh_rate_label()
         super().changeEvent(event)
 
@@ -775,7 +788,7 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
         if self.isFullScreen() and event.key() == Qt.Key_Escape:
             self._toggle_fullscreen()                     # 全屏下 Esc 退出（不然只能再按 F11）
             return
-        if self._bwrap_view:
+        if self._bwrap_view or self._standby:
             super().keyPressEvent(event)
             return
         if event.key() == Qt.Key_Tab:
@@ -788,7 +801,7 @@ class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, Actio
             super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event) -> None:            # noqa: N802
-        if self._bwrap_view:
+        if self._bwrap_view or self._standby:
             super().keyReleaseEvent(event)
             return
         if event.key() == Qt.Key_F11:

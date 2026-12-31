@@ -189,6 +189,9 @@ def status_items(inp: StatusInput) -> list:
                       "ok" if inp.pack else "unknown",
                       inp.runtime or "-", 0))
 
+    if inp.view == R.VIEW_STANDBY:
+        items.append(Item("left", "vm", "整机待机", "none", "保留内存和端口，唤醒后继续运行", 0))
+        return items
     foreign_tip = ""
     if inp.foreign_qemu:
         pids = ", ".join(str(x[0] if isinstance(x, (tuple, list)) else x)
@@ -258,7 +261,7 @@ class StatusMixin:
           "控制台这一侧没收到帧"，不等于"客机卡住了" —— 出口在 tooltip 里。
         * `取帧 暂停`：用户自己的动作，优先级最高（否则"暂停"会被"停了"覆盖成故障味）。
         """
-        if self._paused:
+        if self._paused or self._standby:
             self._set_rate(T.STATUS_FRAME_PAUSED_STATE)
             return
         if not self._last_frame_t:

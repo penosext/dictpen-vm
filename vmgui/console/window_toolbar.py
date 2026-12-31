@@ -195,9 +195,13 @@ class ToolbarMixin:
         self.btn_start.setMenu(self.start_menu)
 
     def _build_stop_button(self) -> None:
-        """1.2 分裂按钮：主键 = 关机，箭头菜单 = 「立即断电」（danger）。"""
+        """1.2 分裂按钮：主键 = 关机，箭头菜单提供待机、唤醒和立即断电。"""
         self.act_stop = self._tb_action(T.TB_STOP_BTN, self._stop_clicked)
         self.stop_menu = QMenu(self)
+        self.act_standby = self._tb_action("整机待机", self._standby_clicked)
+        self.act_standby.setEnabled(False)
+        self.stop_menu.addAction(self.act_standby)
+        self.stop_menu.addSeparator()
         cut_box = QPushButton(T.TB_CUT_BTN, self.stop_menu)
         cut_box.setProperty("kind", "danger")
         self.btn_cut = QWidgetAction(self)

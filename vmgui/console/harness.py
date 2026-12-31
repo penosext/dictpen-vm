@@ -232,6 +232,21 @@ def vm_running() -> bool:
     return DPCTL.vm_running()
 
 
+def standby_pid() -> Optional[int]:
+    """只认本工作树 PID 文件和进程创建时间都吻合的待机记录。"""
+    import vm_standby
+    return vm_standby.requested_pid(DPCTL.PID_FILE)
+
+
+def change_standby(pid: int, *, resume: bool) -> tuple[int, str]:
+    import vm_standby
+    try:
+        vm_standby.control(DPCTL.PID_FILE, DPCTL.MONITOR_PORT, resume=resume, expected_pid=pid)
+    except OSError as exc:
+        return 1, str(exc)
+    return 0, "整机已唤醒" if resume else "整机已待机"
+
+
 def qmp_owner(exclude_pid: Optional[int] = None) -> Optional[str]:
     return DPCTL.qmp_owner(exclude_pid)
 

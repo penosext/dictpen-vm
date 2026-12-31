@@ -130,6 +130,55 @@ class ActionsMixin:
         if not self._closing:
             self.bridge.dpctl.emit(T.STATUS_ACTION_SAVE_SNAPSHOT_LOG, rc, out)
 
+    def _sync_standby(self, dec: R.Decision) -> None:
+        standby = dec.view == R.VIEW_STANDBY
+        self.act_standby.setText("唤醒整机" if standby else "整机待机")
+        available = standby or (dec.view == R.VIEW_NONE and not self._dev_job)
+        self.act_standby.setEnabled(available and not self._busy)
+        if self._dev_job and not standby:
+            tip = "请先停止重载，再让整机待机"
+        else:
+            tip = "继续之前的会话" if standby else "暂停客机执行，保留内存和端口"
+        self.act_standby.setToolTip(tip)
+        if standby == self._standby:
+            return
+        self._standby = standby
+        self._gap_discard = True
+        self.session.set_paused(standby or self._paused or self._auto_paused)
+        self._refresh_rate_label()
+        self.chk_pause.setEnabled(not standby)
+        self.pages.setEnabled(not standby)
+        self.terminal_panel.setEnabled(not standby)
+        self.act_terminal.setEnabled(not standby)
+        if standby:
+            for action in self._key_actions.values():
+                action.setEnabled(False)
+        else:
+            self._sync_key_actions()
+            if not self._paused and not self._auto_paused:
+                self.session.force_frame()
+
+    def _standby_clicked(self) -> None:
+        if self._busy or self._closing or self._decision is None or not self.act_standby.isEnabled():
+            return
+        resume = self._standby
+        pid = self._decision.vars.get("pid") if resume else harness.own_qemu_pid()
+        if not pid or (self._dev_job and not resume):
+            self._kick_probe()
+            return
+        self._busy = self._switching_standby = True
+        self._apply_decision(self._decision)
+
+        def work():
+            try:
+                rc, detail = harness.change_standby(pid, resume=resume)
+            except Exception as exc:
+                rc, detail = 1, str(exc)
+            if not self._closing:
+                self.bridge.dpctl.emit("唤醒整机" if resume else "整机待机", rc, detail)
+
+        threading.Thread(target=work, name="console-standby", daemon=True).start()
+
     def _stop_clicked(self) -> None:
         self._stop_developer()
         self._busy = True
@@ -247,7 +296,20 @@ class ActionsMixin:
                          daemon=True).start()
 
     def _on_dpctl(self, action: str, rc: int, out: str) -> None:
+        if self._closing:
+            return
         self._busy = False
+        if self._switching_standby and action in ("整机待机", "唤醒整机"):
+            self._switching_standby = False
+            # 无论回执是否丢失，都允许按本次进程的待机标记恢复。
+            pid = harness.standby_pid()
+            if pid:
+                self._decision = R.Decision(R.VIEW_STANDBY, vars={"pid": pid})
+            elif self._standby:
+                self._decision = R.Decision(R.VIEW_NONE if self.canvas.has_frame else R.VIEW_BOOTING)
+            self._apply_decision(self._decision)
+            self._render_status(self._decision)
+            self.statusBar().showMessage(out, 7000)
         if self._saving_snapshot and action == T.STATUS_ACTION_SAVE_SNAPSHOT_LOG:
             self._end_snapshot(rc, out)
         self._log_append(f"$ {action}  (rc={rc})\n{out.strip()[-2000:]}")
@@ -292,7 +354,7 @@ class ActionsMixin:
         # 把"你刚才没在取帧"讲成"机器取一帧要 7.7 秒"（Q64 第二条）。
         # 两个方向都要置位：置一次只挡得住一帧。
         self._gap_discard = True
-        self.session.set_paused(self._paused)
+        self.session.set_paused(self._paused or self._standby)
         self._refresh_rate_label()
         if self._decision is not None:
             self._render_status(self._decision)
