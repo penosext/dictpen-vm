@@ -26,6 +26,28 @@ SHELL = local_shell()
 INIT = Path(__file__).resolve().parents[2] / "scripts" / "initramfs-init.sh"
 
 
+class PackDiscovery(unittest.TestCase):
+    def test_quick_scan_checks_declared_paths_without_expanding_trees(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp, "tree")
+            tree.mkdir()
+            (tree / "file").write_bytes(b"x")
+            pack = packlib.Pack("fixture", {
+                "image": {"rootfs": "system.img"},
+                "adapt": {"hooks": ["helper.sh"], "extra": ["tree", "single.dat"]},
+            }, tmp)
+            with mock.patch.object(packlib.os, "walk", side_effect=AssertionError("recursive scan")):
+                self.assertEqual([k for k, _ in pack.missing(quick=True)],
+                                 ["rootfs", "helper.sh", "single.dat"])
+                for path in ("system.img", "helper.sh", "single.dat"):
+                    Path(tmp, path).touch()
+                self.assertEqual(pack.missing(quick=True), [])
+            self.assertEqual(pack.missing(), [])
+            self.assertIn(("file", str(tree / "file")), pack.required_files())
+            tree.rename(Path(tmp, "other"))
+            self.assertEqual(pack.missing(quick=True), [("tree", str(tree))])
+
+
 class InitrdCache(unittest.TestCase):
     def test_uncompressed_newc_matches_gzip_and_is_cached_separately(self):
         with tempfile.TemporaryDirectory() as tmp:

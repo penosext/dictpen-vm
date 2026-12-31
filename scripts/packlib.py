@@ -186,7 +186,7 @@ class Pack:
                              for x in ((data.get("dist", {}) or {}).get("include") or [])]
 
     # ---- 供 dpctl 使用的派生信息 --------------------------------------- #
-    def patch_sources(self):
+    def _fixed_patches(self):
         """包要放进 initrd `/patches/` 的文件：[(guest 路径, 宿主路径, 权限)]。
 
         只放包**声明了**的东西 —— 没声明的键不会碰 guest 的任何文件。
@@ -218,12 +218,20 @@ class Pack:
         for rel in self.adapt.get("hooks", []) or []:
             src = _resolve(rel, self.dir)
             out.append(("/patches/hooks/" + os.path.basename(src), src, 0o755))
+        return out
+
+    def _extras(self):
+        for rel in self.adapt.get("extra", []) or []:
+            yield _resolve(rel, self.dir)
+
+    def patch_sources(self):
+        """完整的 initrd 输入，保持声明次序、目录内排序和每个文件的权限。"""
+        out = self._fixed_patches()
         # 包自带的额外文件树：原样进 /patches/<相对路径>。给 hooks 当"素材"用
         # （如 s6pro 的 dropbear-tree：fixup 钩子把整棵树拷进 guest）。目录递归
         # 展开，树内保持相对结构；单文件按包内文件名平铺（与 replace 的键一致）。
         # 声明式：没写 extra 的包不受影响，框架依旧不含任何机型内容。
-        for rel in self.adapt.get("extra", []) or []:
-            base = _resolve(rel, self.dir)
+        for base in self._extras():
             parent = os.path.dirname(base)
             if os.path.isdir(base):
                 for root, dirs, files in os.walk(base):
@@ -283,9 +291,16 @@ class Pack:
             req.append((os.path.basename(dst), src))
         return req
 
-    def missing(self):
-        return [(what, p) for what, p in self.required_files()
-                if not p or not os.path.exists(p)]
+    def missing(self, *, quick=False):
+        if quick:
+            # 控制台首轮只检查已声明的路径。S6/S7 等机型自带数百个文件，
+            # Windows 刚解压时递归查询每个权限会让启动按钮灰上几十秒。
+            paths = [("rootfs", self.rootfs)]
+            paths.extend((os.path.basename(dst), src) for dst, src, _ in self._fixed_patches())
+            paths.extend((os.path.basename(src), src) for src in self._extras())
+        else:
+            paths = self.required_files()
+        return [(what, p) for what, p in paths if not p or not os.path.exists(p)]
 
     def verify_md5(self):
         """体检和打包工具仍按 [checks] 计算整文件 MD5。"""

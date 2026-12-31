@@ -1542,7 +1542,7 @@ def pack_report(name=None, verify=True):
             runtime = runtimes.get(pack.runtime)
         except UnsupportedPlatform as e:
             runtime_ok, reason = False, str(e)
-        missing = [w for w, _ in pack.missing()]
+        missing = [w for w, _ in pack.missing(quick=not verify)]
         if runtime is not None:
             missing += list(runtime.validate(pack))
         md5_bad = [rel for rel, _, _ in pack.verify_md5()] if verify else []
