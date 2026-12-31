@@ -34,6 +34,14 @@ mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
 mkdir -p /tmp/dictpen-launch
 cd /tmp/dictpen-launch
 tar xf /dev/disk/by-id/virtio-pen-code
+# 只有 --reuse 才带这个模块。精简启动不运行网络服务，使用 QEMU
+# 用户网络的固定地址接收本机转发，不设默认路由，也不用等待 DHCP。
+if [ -f bwrap_reuse.py ]; then
+    modprobe virtio_net
+    ip link set lo up
+    ip link set eth0 up
+    ip addr add 10.0.2.15/24 dev eth0
+fi
 bash boot.sh
 INNER
 mount -o move /proc /newroot/proc || panic moveproc

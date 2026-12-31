@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import shutil
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -43,6 +44,8 @@ class BootContext:
     # 声音：`-audiodev dsound` + intel-hda（宿主侧出声）。默认关 —— 不是每台宿主都有声卡，
     # 打开后 guest 里还要有 snd 模块（见 build-initramfs 的 MODULES）。
     audio: bool = False
+    # 老快照包含显卡 ROM 的 RAMBlock，恢复时必须使用相同的设备配置。
+    display_rom: bool = True
 
 
 class Runtime:
@@ -73,11 +76,21 @@ class Runtime:
 
     # ---- 通用小工具 ---------------------------------------------------- #
     @staticmethod
-    def display_args(pack):
+    def display_args(pack, ctx=None):
         """面板尺寸只由包声明；框架不猜。"""
         if not pack.xres or not pack.yres:
             return []
-        return ["-device", f"bochs-display,xres={pack.xres},yres={pack.yres}"]
+        device = f"bochs-display,xres={pack.xres},yres={pack.yres}"
+        if ctx is not None and not ctx.display_rom:
+            # ARM 内核直接启动，无需 x86 显卡 BIOS。部分 Debian 安装不带这份 ROM。
+            device += ",romfile="
+        elif sys.platform.startswith("linux"):
+            # 已有快照若用过 ROM，Debian 的 seabios 可能把它放在 QEMU 搜索路径外。
+            rom = "vgabios-bochs-display.bin"
+            path = "/usr/share/seabios/" + rom
+            if not os.path.isfile("/usr/share/qemu/" + rom) and os.path.isfile(path):
+                device += ",romfile=" + path
+        return ["-device", device]
 
     @staticmethod
     def _extra_copy(pack, path):

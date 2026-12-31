@@ -28,6 +28,10 @@ bpp      = 32
 cards = 5
 
 [adapt]
+# 快速快照只在首页稳定后保存。高度不含上下留边，分隔线坐标相对虚拟屏幕。
+snapshot_home = { height = 254, cuts = [210, 403] }
+snapshot_scan = true  # 不预加载时，快照恢复后的查词页只有返回键。
+fast_swap   = true
 hooks       = ["patches/fixup.sh", "patches/vm-keys.sh"]  # 适配钩子 + 实体键三件套
                                                # arm64 dropbear、串口 shell（见该脚本）
 touchbridge = "patches/touchbridge.pl"         # uinput 触摸桥（面板尺寸读 cfg.json
@@ -69,6 +73,16 @@ extra       = ["patches/perl-tree",            # fixup 素材：Debian armhf per
 "patches/libyocr.so"           = "/oem/YoudaoDictPen/output/libs/libyocr.so"
 "patches/libYoudaoStitch.so"   = "/oem/YoudaoDictPen/output/libs/libYoudaoStitch.so"
 
+# 整机启动可并行校验四段 SHA-256。节名对应下方 [checks] 的整文件 MD5。
+[boot_checks."d4b8420fff99e8d9daa00d8956c6036b"]
+bytes = 1610612736
+sha256 = [
+  "0c8c88a7fbe6eb8d1f423f7bf709228025bceabd06ed5a7730ecc242f55843fb",
+  "42936e5f0ca16920bb512a30a0ea16887048cf0ba6f24de0ed50a43e4a11c822",
+  "6cc6934e6fb7b12cc76d5678f7b3bba4c99bed5eee832b570b22e0a8b30f3ca7",
+  "bca3d178c4de4d6a0a4673061422c33915b0e0a47ee53ef4c111866f23a0042d",
+]
+
 [checks]
 "images/x5-1-pro-ro-rootfs_b.img" = { md5 = "d4b8420fff99e8d9daa00d8956c6036b" }
 "images/x5-1-pro-ro-boot_b.img"   = { md5 = "90786ebdfb327d41094fb252e506d575" }
@@ -88,3 +102,5 @@ exec_helpers = true
 armhf_preload_source = "patches/updater-start.c"
 # winInputLoop 按 ARM 的 16 字节 input_event 读取面板坐标。
 amr_touch_fifo = true
+# 桌面刷新应用列表会集中输出大量日志，共用 ttyS0 会阻塞固件绘制和触摸。
+amr_log_port = true

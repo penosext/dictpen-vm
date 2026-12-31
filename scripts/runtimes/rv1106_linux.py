@@ -58,4 +58,4 @@ class Rv1106LinuxRuntime(Runtime):
             # framebuffer，guest 写内存即上屏。pen 的 falcon HAL 从不发
             # dirty/page-flip（依赖面板一直扫描那块内存），virtio-gpu 需要显式
             # RESOURCE_FLUSH，画面会永远停在启动图。
-            + self.display_args(pack))
+            + self.display_args(pack, ctx))

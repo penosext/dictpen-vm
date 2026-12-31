@@ -49,6 +49,8 @@ class ViewMixin:
     """画面：帧到达、缩放、裁剪、截图、指针。"""
 
     def _on_frame(self, frame) -> None:
+        refit = (self._refit_next_frame or not self.canvas.has_frame
+                 or self.canvas.guest_size != (frame.width, frame.height))
         if self._refit_next_frame:
             # 刚换过设备：旧窗口的形状是给旧面板拖的，不作数。放在这里而不是 `_apply_pack`
             # 里，是因为清帧/换标题会带出一个"意料之外"的 resize 事件，把 `_user_sized` 又置回 True。
@@ -60,11 +62,19 @@ class ViewMixin:
         self._last_frame_t = now
         self._gap_discard = False
         self.canvas.set_frame(frame)
-        self._apply_crop_from_frame()
-        self._fit_window()
-        self._refresh_rate_label()
-        if self._decision is not None:
-            self._render_status(self._decision)
+        # 机型文件、进程状态和窗口布局与每帧的像素无关。首帧、切包和
+        # 分辨率变化立即处理，其余时间每秒复核，保留外部修改裁剪声明的能力。
+        if refit or now >= self._frame_check_at:
+            self._frame_check_at = now + 1.0
+            old_crop = self.cfg.get("display.crop")
+            self._apply_crop_from_frame()
+            if refit or old_crop != self.cfg.get("display.crop"):
+                self._fit_window()
+            self._refresh_rate_label()
+            if self._decision is not None:
+                self._render_status(self._decision)
+        elif len(self._frame_gaps) == 1:
+            self._refresh_rate_label()
 
     def _apply_crop_from_frame(self) -> None:
         """G1 A2：首帧一到就按包声明复核裁剪线。

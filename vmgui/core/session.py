@@ -24,11 +24,7 @@ def create_backend(cfg, bus: ev.EventBus):
         from ..backends.qmp import QmpBackend
         return QmpBackend(cfg, bus)
     if kind == "vnc":
-        try:
-            from ..backends.vnc import VncBackend           # 可选后端（尚未实现）
-        except ImportError as e:
-            raise ValueError("connection.kind='vnc' 尚未实现；"
-                             "目前只有 qmp 后端，见设计文档可扩展项") from e
+        from ..backends.vnc import VncBackend
         return VncBackend(cfg, bus)
     raise ValueError(f"未知的 connection.kind: {kind!r}")
 

@@ -32,6 +32,7 @@ from ..input.grab import PointerGrab
 from ..input.keymap import KeyMapper
 from ..view import scaling
 from ..view.canvas import Canvas
+from ..view.frame_relay import FrameRelay
 from . import harness
 from . import texts as T
 from . import theme
@@ -146,6 +147,7 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
         self._zoom = None                                 # None = 适合窗口（`39` §4.2 的缩放档位）
         self._frame_gaps = deque(maxlen=24)               # 取帧节奏（我们自己量的 ms）
         self._last_frame_t = 0.0
+        self._frame_check_at = 0.0
         self._gap_discard = False     # True = 下一帧的间隔**不当节奏样本**（跨暂停边界用）
         self._rate_text = ""          # 最后一次写进工具条的那串字（1 s 心跳靠它省重排）
 
@@ -166,7 +168,8 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
         self._build_drawer()
 
         self.bridge = UiBridge()
-        session.bus.on(ev.FRAME, self.bridge.frame.emit)
+        self._frame_relay = FrameRelay(self.bridge)
+        session.bus.on(ev.FRAME, self._frame_relay.submit)
         session.bus.on(ev.RESOLUTION, self.bridge.resolution.emit)
         session.bus.on(ev.STATE, self.bridge.state.emit)
         session.bus.on(ev.SHOT, self.bridge.shot.emit)
@@ -661,8 +664,7 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
             minimized = self.isMinimized()
             if minimized and not self._minimized:
                 self._minimized = True
-                # 探针每轮要扫一遍客机的 /proc/*/fd（实测 ~0.75 s 客机 CPU），5 s 一轮
-                # 就是常驻负载；窗口看不见时这些读数没人看，停掉，恢复时立刻补一轮。
+                # 探针每 5 秒扫描一次客机的 /proc/*/fd。窗口最小化时暂停，恢复时补一轮。
                 self._probe_timer.stop()
                 if not self._paused:
                     self._auto_paused = True

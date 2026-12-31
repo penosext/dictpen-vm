@@ -26,17 +26,7 @@ if [ "$(cat /proc/device-tree/model 2>/dev/null)" != "$MODEL" ]; then
     mount --bind /tmp/dt-model /proc/device-tree/model 2>>$LOG/vm-ui.log
 fi
 
-# 预置 mini-app 包：应用按 <pkg>/<id>/a/ + libs/ 找（x6pro 同款安装循环）。
-if [ ! -e /userdisk/miniapp/.pkgs-installed ]; then
-    for f in /etc/miniapp/resources/presetpkgs/*.amr; do
-        [ -f "$f" ] || continue
-        id=$(basename "$f" .amr)
-        d=/userdisk/miniapp/data/mini_app/pkg/$id
-        mkdir -p "$d/a/libs"
-        unzip -o -q "$f" -d "$d/a" >/dev/null 2>&1
-    done
-    touch /userdisk/miniapp/.pkgs-installed
-fi
+# 由固件的包管理器初始化预置应用。重复解压会覆盖它维护的文件并拖慢首次启动。
 
 # 合成器：**必须 Weston 9**（P5 的 libfalcon 只引用 wl_shell_interface / 0 个 xdg，
 # Debian weston 10 把 wl_shell 编译掉了，应用在 wl_proxy_marshal_constructor 里
@@ -69,7 +59,10 @@ mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 # /run 在持久 overlay 上，硬断电会留下旧 socket，只认 socket 会永远不起 weston。
 weston_alive() {
     for p in /proc/[0-9]*; do
-        cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+        # Most processes are unrelated. Avoid spawning tr for every PID under TCG.
+        [ "$p/exe" -ef "$W/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1" ] ||
+            [ "$p/exe" -ef "$W9/usr/bin/weston" ] || continue
+        cmd=$(tr '\0' ' ' 2>/dev/null < "$p/cmdline") || continue
         case "$cmd" in */userdata/debweston9/*weston*) return 0;; esac
     done
     return 1
@@ -98,8 +91,7 @@ cd /oem/YoudaoDictPen/output || exit 1
 # event 节点软链到 cfg 的 tp 路径 axs_ts。必须在 miniapp 之前就绪。
 if [ -x /usr/bin/touchbridge.bin ]; then
     for p in /proc/[0-9]*; do
-        c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
-        case "$c" in */usr/bin/touchbridge.bin*) kill "${p#/proc/}" 2>/dev/null;; esac
+        [ "$p/exe" -ef "/usr/bin/touchbridge.bin" ] && kill "${p#/proc/}" 2>/dev/null
     done
     setsid /usr/bin/touchbridge.bin /dev/input/event1 959 265 \
         >$LOG/vm-touchbridge.log 2>&1 < /dev/null &

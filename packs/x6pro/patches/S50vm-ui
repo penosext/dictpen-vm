@@ -39,28 +39,7 @@ while [ ! -e /dev/input/by-path/platform-adc-keys-event ] && [ $i -lt 50 ]; do
 done
 echo "fake-keys wait: $([ -e /dev/input/by-path/platform-adc-keys-event ] && echo ready || echo MISSING) after ${i}s" >>$LOG/fake-keys.log
 
-# Preset mini-app packages: the app expects <pkg>/<id>/a/ with a libs/ subdir.
-if [ ! -e /userdisk/miniapp/.pkgs-installed ]; then
-    for f in /etc/miniapp/resources/presetpkgs/*.amr; do
-        [ -f "$f" ] || continue
-        id=$(basename "$f" .amr)
-        d=/userdisk/miniapp/data/mini_app/pkg/$id
-        mkdir -p "$d/a/libs"
-        unzip -o -q "$f" -d "$d/a" >/dev/null 2>&1
-    done
-    touch /userdisk/miniapp/.pkgs-installed
-fi
-
-# Desktop/home mini-app resources shipped with the pack (page bundles + images).
-# The id is the one this firmware asks for at runtime (see applog).
-if [ -f /userdata/desktop.tar ] && [ ! -e /userdisk/miniapp/.desktop-installed ]; then
-    for pid in 8001661999525016 8080222437664451 8080252464522508; do
-        D=/userdisk/miniapp/data/mini_app/pkg/$pid/a
-        mkdir -p "$D/libs"
-        tar xf /userdata/desktop.tar -C "$D"
-    done
-    touch /userdisk/miniapp/.desktop-installed
-fi
+# 由固件的包管理器初始化预置应用。重复解压会覆盖它维护的文件并拖慢首次启动。
 
 # Compositor payload shipped in the pack (installed once, then reused).
 if [ ! -x /userdata/debweston/usr/bin/weston ] && [ -f /userdata/weston.tar ]; then

@@ -32,8 +32,14 @@
 
 全部走框架 `[adapt]`：touchbridge（通用，面板尺寸自读 cfg.json）、cfg_overlay
 （direction=0 + bpp=32）、battery/license/ap、实体键三件套（model 绑成
-`Rockchip RV1106 for Y09P V10 Board` + Home=102）。`[adapt].replace` 只覆盖
-runDictPen.sh（去 crash-reboot + `MOCK_THEME=theme-y09p` 钉皮肤）。
+`Rockchip RV1106 for Y09P V10 Board` + Home=102）。`[adapt].replace` 中的
+runDictPen.sh 去掉 crash-reboot，首次启动使用 `MOCK_THEME=theme-y09p`。显示初始化后，
+`S50vm-keys` 安装按键并重启应用。保存快速启动快照时会等到重启后的桌面稳定。
+
+整机用 `[adapt].single_slot` 跳过实体分区检查，用 `[adapt].fast_swap` 加快首次创建交换文件。
+新状态盘还要解压应用资源。若串口已打印 `Waiting miniapp start timeout!`，
+可继续查看 `/userdisk/secondary` 是否增长和后续 `bootComplete` 标记。
+解压仍有进展时请等待，重启会打断首启。
 
 ## 首启实测（2026-10-24）
 

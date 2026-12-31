@@ -13,7 +13,8 @@ for s in S45vm-wifi S50vm-ui; do
     fi
 done
 # Compositor payload for the guest side to unpack (busybox tar, uncompressed).
-if [ -f /patches/weston.tar ]; then
+# The desktop only unpacks a tarball when its executable is missing.
+if [ ! -x "$TARGET/userdata/debweston/usr/bin/weston" ] && [ -f /patches/weston.tar ]; then
     cp -f /patches/weston.tar "$TARGET/userdata/weston.tar"
     echo "x6pro: weston payload staged"
 fi
@@ -21,10 +22,6 @@ fi
 # first-run initialisation). Drop userdata-seed.tar into the pack to use it.
 if [ -f /patches/userdata-seed.tar ]; then
     tar xf /patches/userdata-seed.tar -C "$TARGET" 2>/dev/null && echo "x6pro: userdata seed applied"
-fi
-if [ -f /patches/desktop.tar ]; then
-    cp -f /patches/desktop.tar "$TARGET/userdata/desktop.tar"
-    echo "x6pro: desktop resources staged"
 fi
 # Mark the emulated touch node as a touchscreen before the app starts.
 mkdir -p "$TARGET/etc/udev/rules.d"

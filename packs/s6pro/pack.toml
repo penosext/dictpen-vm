@@ -55,9 +55,15 @@ cards = 4
 volume_card = 2
 
 [adapt]                             # 平台适配：声明了才生效
+# 快速快照只在首页稳定后保存。高度不含上下留边，分隔线坐标相对虚拟屏幕。
+snapshot_home = { height = 260, cuts = [202, 387] }
+snapshot_scan = true  # 关闭扫描预加载后，查词页可能只有返回键。
+fast_swap   = true
 battery     = true                            # hal-battery 读 /sys/class/power_supply（同 a6pro）
 license     = true                            # 开机写开发凭证（app 是否买账见 README）
-ap          = true                            # wlan1 上起虚拟热点 Youdao-VM
+ap          = true
+# 自动联网时部分固件会反复重启。热点仍可手动选择，--ap 恢复原先的自动连接。
+ap_autoconnect = false
 touchbridge = "patches/touchbridge.pl"         # 触摸桥（BTN_LEFT -> BTN_TOUCH，uinput "axs_ts"）
 cfg_overlay = "patches/cfg.json.overrides"    # 只覆盖列出的 cfg.json 键
 hooks       = ["patches/fixup.sh", "patches/vm-keys.sh"]  # 适配钩子 + 实体键三件套
@@ -115,6 +121,16 @@ extra       = ["patches/dropbear-tree",       # fixup 素材：Debian arm64 drop
 [client]                            # 交给 vmgui 的机型 profile（vmgui/profiles/<名>.toml）
 profile = ""
 
+# 整机启动可并行校验四段 SHA-256。节名对应下方 [checks] 的整文件 MD5。
+[boot_checks."6e3b2107e37be3dbccc203ac79cb0f33"]
+bytes = 1610612736
+sha256 = [
+  "244d8a11e72485e554487eef53efe24ba99605c4e647224e18f7e01ea388c22e",
+  "b4d9708ee17d575e777fd108eb5eb34196e33c7661ed2bbf8824be19e8736adc",
+  "2bc899d52dabbb973e3a5d0331222a0af4e0dce62d849f1c0300f77d6a86be3a",
+  "2139f7772cadfd2def1ad1c64120731835fcdc52bfd1010f510b2140a36cf825",
+]
+
 [checks]                            # 启动前校验（MD5 本地计算，用于自校验）
 "images/S6-1-pro-ro-system_b.img" = { md5 = "6e3b2107e37be3dbccc203ac79cb0f33" }
 "images/S6-1-pro-ro-boot_b.img"   = { md5 = "3f85a6da16fd0ec8a1afb67a5436f264" }
@@ -125,9 +141,12 @@ size_mb = 8192
 
 [bwrap]
 entry = "/usr/bin/miniapp.real"
+home_battery = true                 # 首页读取电池状态，缺失时会进入低电量自动关机流程
+home_touch_fifo = true              # 首页和 AMR 都通过 axs_ts 接收 ARM32 输入事件
 preload = ["/usr/lib/vmstorage/libvmstorage-armhf.so"]
 files = ["patches/get_pcba_version.sh", "patches/libvmstorage-armhf.so", "patches/libYoudaoStitch.so", "patches/libyddal_business.so", "patches/libjsapi_export.so"]
 touch_paths = ["/dev/input/by-path/axs_ts"]
 board_model = "Cvitek Cv1826 for Youdao Cherry V0 version"
 exec_helpers = true
+amr_battery = true
 amr_touch_fifo = true

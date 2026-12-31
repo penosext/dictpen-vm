@@ -12,6 +12,9 @@ import threading
 import time
 from pathlib import Path
 
+import fbdev
+from boot_state import Startup
+
 cfg = json.loads(Path("config.json").read_text())
 w, h = cfg["width"], cfg["height"]
 size = w * h * 4
@@ -21,7 +24,7 @@ base = ["bwrap", "--die-with-parent", "--bind", str(root), "/", "--dev", "/dev",
         "--bind", str(Path("disk").resolve()), "/dev/disk",
         "--ro-bind", "/usr/bin/qemu-" + cfg.get("arch", "arm"), "/host-qemu",
         "--ro-bind", "/lib/x86_64-linux-gnu", "/host-lib"]
-if cfg.get("amr_battery"):
+if cfg.get("battery"):
     # 与整机 S00battery 的电源属性一致，供固件启动时判断电量。
     supply = Path("power_supply").resolve()
     devices = {
@@ -82,7 +85,7 @@ elif display == "drm":
              "--ro-bind", os.environ["DICTPEN_KMS_SHIM"], "/usr/lib/libvmkms.so"]
     preload.insert(0, "/usr/lib/libvmkms.so")
     environment.update(VFB_W=str(w), VFB_H=str(h))
-    if cfg.get("amr_touch_fifo"):
+    if cfg.get("touch_fifo"):
         environment["VM_TOUCH_FIFO"] = "/dev/input/by-path/axs_ts"
 elif display == "wayland":
     environment.update(XDG_RUNTIME_DIR="/run/debweston", WAYLAND_DISPLAY="wayland-0",
@@ -116,7 +119,7 @@ fds = [os.open(path, os.O_RDWR | os.O_NONBLOCK) for path in ("input/by-path/axs_
 # tslib queries evdev capabilities before reading BTN_TOUCH. Provide a kernel
 # input device under the names declared by the pack.
 touch_fd = None
-if cfg.get("touch_paths") and not (cfg.get("amr_touch_fifo") or cfg.get("amr_weston_touch")):
+if cfg.get("touch_paths") and not (cfg.get("touch_fifo") or cfg.get("amr_weston_touch")):
     subprocess.run(["modprobe", "uinput"], check=False)
     try:
         touch_fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
@@ -265,7 +268,46 @@ def start_amr():
     return appid
 
 
+def frame_pages():
+    """只读当前显示后端。翻页后只传当前显示页。"""
+    if display == "drm":
+        scanout = root / "vfb/scanout"
+        offset = scanout.read_bytes() if scanout.exists() else b""
+        if len(offset) == 4:
+            with backing.open("rb") as stream:
+                stream.seek(struct.unpack("<I", offset)[0])
+                return stream.read(size), b""
+    elif display == "wayland":
+        with (xdir / "Xvfb_screen0").open("rb") as stream:
+            header = struct.unpack(">25I", stream.read(100))
+            if header[12] == w * 4:
+                stream.seek(header[0] + 12 * header[19])
+                return stream.read(size), b""
+    else:
+        return fbdev.frame_pages(root / "vfb", size, h)
+    return b"", b""
+
+
+def firmware_log(name):
+    """Use a dedicated virtio port when available. Older kernels keep the serial log."""
+    if not name:
+        return None
+    try:
+        subprocess.run(["modprobe", "virtio_console"], check=False)
+        for _ in range(20):
+            for port in Path("/sys/class/virtio-ports").glob("vport*p*"):
+                label = port / "name"
+                if label.is_file() and label.read_text().strip() == name:
+                    return (Path("/dev") / port.name).open("wb", buffering=0)
+            time.sleep(.025)
+    except OSError:
+        pass
+    print("AMR: 独立日志端口不可用，保留串口日志", flush=True)
+    return None
+
+
 weston_input = None
+log_sink = None
 children = []
 log_thread = None
 try:
@@ -344,28 +386,29 @@ try:
         (["/usr/bin/sysconfig-manager"], None),
         ([entry], None),
     ]
-    home_marker = cfg.get("amr_home_ready_log", "").encode()
-    home_ready = threading.Event()
+    startup = Startup(cfg)
+    log_sink = firmware_log(cfg.get("log_port"))
 
     def forward_host_log(stream):
         # 观察本次宿主的桌面就绪事件，同时保留完整固件输出。
         with stream:
             for line in stream:
-                sys.stdout.buffer.write(line)
-                sys.stdout.buffer.flush()
-                if home_marker in line:
-                    home_ready.set()
+                dest = log_sink or sys.stdout.buffer
+                dest.write(line)
+                dest.flush()
+                startup.observe(line)
 
     for argv, bus in services:
         model_env = ["-E", "LD_PRELOAD=" + ":".join(preload)] if argv == [entry] and preload else []
-        if home_marker and argv == [entry]:
+        if (startup.home_marker or startup.phase_marker) and argv == [entry]:
             child = subprocess.Popen(base + model_env + argv, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             children.append(child)
             log_thread = threading.Thread(target=forward_host_log, args=(child.stdout,), daemon=True)
             log_thread.start()
         else:
-            children.append(subprocess.Popen(base + model_env + argv, stdin=subprocess.DEVNULL))
+            children.append(subprocess.Popen(base + model_env + argv, stdin=subprocess.DEVNULL,
+                                             stdout=log_sink, stderr=subprocess.STDOUT if log_sink else None))
         if cfg.get("amr") and bus:
             wait_for_bus(bus)
         else:
@@ -374,8 +417,7 @@ try:
     if phase2_event == "startup":
         send_phase2_event()
         phase2_event = None
-    prev = [None,None]
-    shown = 0
+    prev = (None, None)
     seq = 0
     amr_pending = bool(cfg.get("amr"))
     debug_socket = root / "var/run/miniapp-dbg.socket"
@@ -383,37 +425,23 @@ try:
     first_stage = root / "tmp/MiniappCreateFinishFlag"
     # 过去先等首页 90 秒，再等调试服务 90 秒。安装只需要调试服务。
     deadline = time.monotonic() + (180 if amr_pending else 90)
-    # 宿主直接读取块设备后面的 raw 文件。AMR 帧和序号各自写透后才可发布，
-    # 避免界面已经跳转、宿主仍要等 Linux 脏页后台回写。
-    flags = os.O_RDWR | (os.O_DSYNC if amr_pending else 0)
-    frame_fd = os.open("/dev/disk/by-id/virtio-pen-frame", flags)
+    # 首页和 AMR 都先提交像素、再提交序号，避免让宿主等待 Linux 脏页回写。
+    frame_fd = os.open("/dev/disk/by-id/virtio-pen-frame", os.O_RDWR | os.O_DSYNC)
+    active_until = 0.0
+    touching = False
+    pending = b""
     with os.fdopen(frame_fd, "r+b", buffering=0) as output:
         while children[-1].poll() is None:
-            fb = root / "vfb/vfb0"
-            data = fb.read_bytes() if fb.exists() else b""
-            if display == "drm":
-                scanout = root / "vfb/scanout"
-                offset = scanout.read_bytes() if scanout.exists() else b""
-                if len(offset) == 4:
-                    with backing.open("rb") as stream:
-                        stream.seek(struct.unpack("<I", offset)[0])
-                        data = stream.read(size)
-            if display == "wayland":
-                xwd = (xdir / "Xvfb_screen0").read_bytes()
-                header = struct.unpack_from(">25I", xwd)
-                start = header[0] + 12 * header[19]
-                if header[12] == w * 4:
-                    data = xwd[start:start + size]
+            tick = time.monotonic()
             if not seq and time.monotonic() >= deadline:
                 if boot_notify or phase2_event:
                     raise RuntimeError("AMR: 等待固件首阶段 MiniappCreateFinishFlag 超时")
-                if amr_pending and debug_socket.is_socket() and home_marker and not home_ready.is_set():
+                if amr_pending and debug_socket.is_socket() and not startup.home_ready():
                     raise RuntimeError("AMR: 调试服务已就绪，等待桌面完成启动跳转超时")
                 if amr_pending:
                     raise RuntimeError("AMR: 等待 miniapp-dbg.socket 超时")
                 raise RuntimeError("no firmware frame in 90 seconds")
-            pages = [data[:size], data[size:size*2]]
-            first_stage_ready = (boot_notify or phase2_event) and first_stage.is_file() and first_stage.read_bytes().strip() == b"Finish"
+            first_stage_ready = (boot_notify or phase2_event) and startup.can_notify(first_stage, tick)
             if phase2_event and first_stage_ready:
                 send_phase2_event()
                 phase2_event = None
@@ -428,19 +456,21 @@ try:
                 if notify.returncode:
                     raise RuntimeError(f"AMR: 二阶段通知失败 rc={notify.returncode} {boot_notify}")
                 boot_notify = None
-            if amr_pending and not boot_notify and not phase2_event and debug_socket.is_socket() and (not home_marker or home_ready.is_set()):
-                if home_marker:
+            if amr_pending and not boot_notify and not phase2_event and debug_socket.is_socket() and startup.home_ready():
+                if startup.home_marker:
                     print("AMR: 桌面启动跳转完成", flush=True)
+                # 启动前只取一次桌面作对照，避免等待调试服务期间反复复制整屏。
+                prev = frame_pages()
                 start_amr()
                 if cfg.get("reuse_key"):
                     from bwrap_reuse import serve
                     serve(cfg["reuse_key"], root / cfg["amr"].lstrip("/"), start_amr)
                 amr_pending = False
-                prev = pages
                 deadline = time.monotonic() + 90
                 continue
+            pages = (b"", b"") if amr_pending else frame_pages()
             changed = [i for i in range(2) if len(pages[i]) == size and pages[i] != prev[i]]
-            if changed and not amr_pending:
+            if changed:
                 shown = changed[-1]
                 if len(changed)==2:
                     meta = (root/"vfb/vfb0.meta").read_text()
@@ -448,23 +478,46 @@ try:
                 if seq or len(set(pages[shown][::64])) > 12:
                     seq += 1
                     output.seek(512 + (seq % 2)*size)
-                    output.write(pages[shown])
+                    if output.write(pages[shown]) != size:
+                        raise OSError("short frame write")
                     output.seek(0)
-                    output.write(struct.pack("<Q",seq))
+                    if output.write(struct.pack("<Q", seq)) != 8:
+                        raise OSError("short frame header write")
+                    active_until = max(active_until, time.monotonic() + .2)
                 prev = pages
-            if select.select([sys.stdin],[],[],0.05)[0]:
-                fields=sys.stdin.readline().split()
-                if fields==["quit"]:
+            # 交互时从采样开始计时。静止后回到原来的 50 ms，输入随时唤醒。
+            interval = .016 if tick < active_until else .05
+            if select.select([sys.stdin], [], [], max(.001, tick + interval - time.monotonic()))[0]:
+                # 一次 read 可能带来移动和松手。不要把松手留在 Python
+                # 的行缓冲里等待下一次串口可读。
+                chunk = os.read(sys.stdin.fileno(), 4096)
+                if not chunk:
                     break
-                if len(fields)==4 and fields[0]=="touch":
-                    x,y,down=map(int,fields[1:])
+                *commands, pending = (pending + chunk).split(b"\n")
+                if len(pending) > 128:
+                    raise ValueError("invalid input command")
+                for command in commands:
+                    fields = command.split()
+                    if fields == [b"quit"]:
+                        break
+                    if len(fields) != 4 or fields[0] != b"touch":
+                        continue
+                    active_until = time.monotonic() + 1.0
+                    x, y, down = map(int, fields[1:])
                     if weston_input is not None:
                         weston_input.send(struct.pack("=iii", x, y, down))
                         continue
-                    events=[(3,0,x),(3,1,y),(1,330,down),(0,0,0)]
+                    events = [(3, 0, x), (3, 1, y)]
+                    if bool(down) != touching:
+                        events.append((1, 330, down))
+                        touching = bool(down)
+                    events.append((0, 0, 0))
                     fd = fds[0] if touch_fd is None else touch_fd
                     fmt = "<IIHHi" if touch_fd is None else "<qqHHi"
-                    os.write(fd,b"".join(struct.pack(fmt,0,0,*ev) for ev in events))
+                    os.write(fd, b"".join(struct.pack(fmt, 0, 0, *ev) for ev in events))
+                else:
+                    continue
+                break
         if children[-1].poll() is not None:
             raise SystemExit(f"firmware exited: {children[-1].returncode}")
 finally:
@@ -475,3 +528,5 @@ finally:
         weston_input.close()
     if log_thread is not None:
         log_thread.join(timeout=2)
+    if log_sink is not None:
+        log_sink.close()

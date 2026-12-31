@@ -17,11 +17,13 @@ from __future__ import annotations
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import os
 import shutil
 import struct
 import tarfile
+import tempfile
 import tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,9 +48,13 @@ class PackError(Exception):
 _MD5_CACHE: dict = {}
 
 
-def md5_of(path, chunk=1 << 20):
+def _md5_key(path):
     st = os.stat(path)
-    key = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    return os.path.abspath(path), st.st_size, st.st_mtime_ns
+
+
+def md5_of(path, chunk=1 << 20):
+    key = _md5_key(path)
     hit = _MD5_CACHE.get(key)
     if hit is not None:
         return hit
@@ -59,6 +65,49 @@ def md5_of(path, chunk=1 << 20):
     digest = h.hexdigest()
     _MD5_CACHE[key] = digest
     return digest
+
+
+def image_parts(path, size):
+    """每个分段覆盖 [size*i//4, size*(i+1)//4)，不省略尾部字节。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def part(index):
+        start = size * index // 4
+        remaining = size * (index + 1) // 4 - start
+        digest = hashlib.sha256()
+        buf = memoryview(bytearray(1 << 20))
+        with open(path, "rb", buffering=0) as source:
+            source.seek(start)
+            while remaining:
+                n = source.readinto(buf[:remaining])
+                if not n:
+                    raise OSError("镜像校验时长度发生变化")
+                digest.update(buf[:n])
+                remaining -= n
+        return digest.hexdigest()
+
+    with ThreadPoolExecutor(max_workers=4) as threads:
+        return list(threads.map(part, range(4)))
+
+
+def _match_parts(path, entry):
+    if not isinstance(entry, dict):
+        return False
+    expected = entry.get("sha256")
+    if not isinstance(expected, list) or len(expected) != 4:
+        return False
+
+    def identity():
+        stat = os.stat(path)
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    try:
+        before = identity()
+        size = before[2]
+        return (size > 0 and size == entry.get("bytes")
+                and image_parts(path, size) == expected and identity() == before)
+    except (OSError, RuntimeError):
+        return False
 
 
 def _resolve(path, base):
@@ -116,6 +165,15 @@ class Pack:
         # USB/数字耳机）。VM 默认只挂一块；应用放音需要第二块时由包声明。
         self.audio_cards = max(1, int((data.get("audio", {}) or {}).get("cards") or 1))
         self.adapt = data.get("adapt", {})
+        home = self.adapt.get("snapshot_home")
+        if isinstance(home, dict):
+            h, cuts = home.get("height"), home.get("cuts")
+            if (type(h) is not int or not 16 <= h <= self.yres
+                    or not isinstance(cuts, list) or len(cuts) not in (2, 3)
+                    or any(type(x) is not int for x in cuts)
+                    or any(b - a < 8 for a, b in zip([0] + cuts, cuts + [self.xres]))
+                    or type(home.get("joined", False)) is not bool):
+                raise PackError("snapshot_home 的可见高度或卡片分隔位置无效")
         self.client_profile = (data.get("client", {}) or {}).get("profile", "")
         self.checks = data.get("checks", {}) or {}
         # 状态盘大小（MiB）。留空 = 框架默认。声明存在的理由：overlay 的 upper 层就住在
@@ -154,6 +212,9 @@ class Pack:
             # SN/UUID 写入器：同样通用，跟 license 挂钩一起装
             out.append(("/patches/write_system_info.sh",
                         os.path.join(ROOT, "scripts", "write_system_info.sh"), 0o755))
+        if self.adapt.get("single_slot") or self.adapt.get("fast_swap"):
+            out.append(("/patches/hooks/vm-storage.sh",
+                        os.path.join(ROOT, "scripts", "vm-storage.sh"), 0o755))
         for rel in self.adapt.get("hooks", []) or []:
             src = _resolve(rel, self.dir)
             out.append(("/patches/hooks/" + os.path.basename(src), src, 0o755))
@@ -196,6 +257,20 @@ class Pack:
         for key in ("battery", "license", "ap"):
             if self.adapt.get(key):
                 lines.append(f"ADAPT_{key.upper()}=1")
+        if self.adapt.get("ap") and self.adapt.get("ap_autoconnect") is False:
+            lines.append("ADAPT_AP_MANUAL=1")
+        slot = self.adapt.get("single_slot", False)
+        if slot is True:
+            lines.append("ADAPT_SINGLE_SLOT=1")
+        elif slot == "launcher":
+            lines.append("ADAPT_SINGLE_SLOT=launcher")
+        elif slot is not False:
+            raise ValueError("single_slot must be true, false or 'launcher'")
+        if self.adapt.get("fast_swap") is True:
+            size = self.adapt.get("swap_mib", 256)
+            if type(size) is not int or size not in (256, 512):
+                raise ValueError("swap_mib must be 256 or 512")
+            lines.extend(("ADAPT_FAST_SWAP=1", f"ADAPT_SWAP_MIB={size}"))
         return ("\n".join(lines) + "\n").encode()
 
     def required_files(self):
@@ -213,7 +288,15 @@ class Pack:
                 if not p or not os.path.exists(p)]
 
     def verify_md5(self):
-        """按 [checks] 核对；返回 [(路径, 期望, 实际)] 的差异列表。"""
+        """体检和打包工具仍按 [checks] 计算整文件 MD5。"""
+        return self._verify({})
+
+    def verify_boot(self):
+        """仅启动时优先并行校验整份镜像。无配套数据或校验不符时按原 MD5 核对。"""
+        table = self.data.get("boot_checks")
+        return self._verify(table if isinstance(table, dict) else {})
+
+    def _verify(self, table):
         bad = []
         for rel, spec in self.checks.items():
             want = spec.get("md5") if isinstance(spec, dict) else spec
@@ -222,8 +305,13 @@ class Pack:
             path = _resolve(rel, self.dir)
             if not os.path.exists(path):
                 bad.append((rel, want, "(缺文件)"))
-            else:
-                got = md5_of(path)
+            elif not (isinstance(want, str) and _match_parts(path, table.get(want))):
+                if isinstance(want, str) and want in table:
+                    # 分段不匹配时重新读取，不使用进程内基于时间戳的缓存。
+                    with open(path, "rb") as file:
+                        got = hashlib.file_digest(file, "md5").hexdigest()
+                else:
+                    got = md5_of(path)
                 if got != want:
                     bad.append((rel, want, got))
         return bad
@@ -299,28 +387,21 @@ def dist_plan():
 # --------------------------------------------------------------------------- #
 # 导入 / 导出（单文件 .dpm = tar.gz）
 # --------------------------------------------------------------------------- #
-def _shared_tops(pack):
-    """包引用到、但不在包目录里的 `packs/` 共享素材（顶层目录名，如 `_shared`）。
-
-    `packs/_shared/` 不是包（没有 pack.toml，`pack_names()` 不会列它），用来放
-    多个包共用的同一份载荷；`.dpm` 导出必须把它一起带上，否则导入后文件缺失。
-    """
-    tops = set()
+def _shared_files(pack):
+    """只导出本包实际使用的共享文件。竖屏启动图无需附带 Weston。"""
     try:
         sources = pack.patch_sources()
     except OSError:                              # 缺文件不该拦住整包导出
         return []
+    files = set()
     for _dst, src, _mode in sources:
         try:
             rel = os.path.relpath(src, PACKS_DIR)
         except ValueError:                       # 不同盘符
             continue
-        if rel.startswith("..") or os.path.isabs(rel):
-            continue
-        top = rel.split(os.sep)[0]
-        if top and top != pack.name:
-            tops.add(top)
-    return sorted(tops)
+        if rel.startswith("_shared" + os.sep) and os.path.isfile(src):
+            files.add(rel)
+    return sorted(files)
 
 
 def export_pack(name, out):
@@ -329,8 +410,8 @@ def export_pack(name, out):
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with tarfile.open(out, "w:gz") as tf:
         tf.add(pack.dir, arcname=pack.name)
-        for top in _shared_tops(pack):
-            tf.add(os.path.join(PACKS_DIR, top), arcname=top)
+        for rel in _shared_files(pack):
+            tf.add(os.path.join(PACKS_DIR, rel), arcname=rel, recursive=False)
     return out
 
 
@@ -416,6 +497,9 @@ def read_cpio(raw):
         f = [int(raw[i + 6 + 8 * k:i + 14 + 8 * k], 16) for k in range(13)]
         (_, mode, _, _, nlink, _, size, _, _, _, _, namelen, _) = f
         i += 110
+        # 旧版框架给 TRAILER!!! 写了全零字段。读取旧包时不把它当作空路径文件。
+        if namelen == 0:
+            break
         name = raw[i:i + namelen - 1].decode("utf-8", "replace")
         i += namelen
         i += (4 - i % 4) % 4
@@ -430,19 +514,16 @@ def read_cpio(raw):
 
 def write_cpio(entries):
     out = bytearray()
-    ino = 100
-    for name, mode, data, nlink in entries:
-        ino += 1
-        fields = struct.pack(">13I", ino, mode, 0, 0, nlink, 0, len(data),
-                             0, 0, 0, 0, len(name) + 1, 0)
-        out += b"070701" + b"".join(f"{v:08X}".encode()
-                                    for v in struct.unpack(">13I", fields))
-        out += name.encode() + b"\0"
-        out += b"\0" * ((4 - len(out) % 4) % 4)
+    # newc 的 c_namesize 包括结尾的 NUL，结束条目也一样。按 UTF-8 字节计数。
+    records = itertools.chain(entries, [("TRAILER!!!", 0, b"", 1)])
+    for ino, (name, mode, data, nlink) in enumerate(records, 101):
+        path = name.encode("utf-8") + b"\0"
+        fields = (ino, mode, 0, 0, nlink, 0, len(data), 0, 0, 0, 0, len(path), 0)
+        out += b"070701" + "".join(f"{v:08X}" for v in fields).encode()
+        out += path
+        out += b"\0" * (-len(out) % 4)
         out += data
-        out += b"\0" * ((4 - len(data) % 4) % 4)
-    out += b"070701" + b"0" * 104 + b"TRAILER!!!\0"
-    out += b"\0" * ((4 - len(out) % 4) % 4)
+        out += b"\0" * (-len(data) % 4)
     return bytes(out)
 
 
@@ -459,61 +540,102 @@ def _merge_entries(base, extra):
     return [(name, mode, data, nlink) for name, (mode, data, nlink) in out.items()]
 
 
-def merge_initramfs(base_gz_path, extra_entries):
-    """框架通用 initramfs + 包条目 -> 新的 gzip'd cpio（返回 bytes）。"""
+def merge_initramfs(base_gz_path, extra_entries, *, compress=True):
+    """合入包条目。整机内核可以直接读取 newc，保留 gzip 以兼容已有工具。"""
     with open(base_gz_path, "rb") as f:
         raw = gzip.decompress(f.read())
     merged = _merge_entries(read_cpio(raw), extra_entries)
-    return gzip.compress(write_cpio(merged), 6)
+    cpio = write_cpio(merged)
+    return gzip.compress(cpio, 6) if compress else cpio
 
 
-def pack_signature(pack):
+def _patch_digests(sources):
+    """Only start readers for large Windows payloads with many cache misses."""
+    if os.name != "nt" or not isinstance(sources, (list, tuple)) or len(sources) < 128:
+        return {}
+    known = {src: _MD5_CACHE.get(_md5_key(src)) for _, src, _ in sources}
+    missing = [src for src, digest in known.items() if digest is None]
+    if len(missing) >= 128:
+        from concurrent.futures import ThreadPoolExecutor
+        try:
+            with ThreadPoolExecutor(max_workers=4) as readers:
+                known.update(zip(missing, readers.map(md5_of, missing)))
+        except RuntimeError:
+            pass  # If workers are unavailable the caller reads remaining files serially.
+    return known
+
+
+def pack_signature(pack, sources=None):
     """包内容的指纹（换包/改包就该重建 initrd）。"""
     h = hashlib.sha256()
-    h.update(open(os.path.join(pack.dir, "pack.toml"), "rb").read())
-    for dst, src, _ in pack.patch_sources():
-        h.update(dst.encode())
-        if os.path.exists(src):
-            h.update(md5_of(src).encode())
+    with open(os.path.join(pack.dir, "pack.toml"), "rb") as f:
+        h.update(f.read())
+    sources = pack.patch_sources() if sources is None else sources
+    try:
+        known = _patch_digests(sources)
+        # Always preserve the original order, modes and repeated destinations.
+        for dst, src, mode in sources:
+            h.update(dst.encode())
+            h.update(struct.pack("<I", mode))
+            h.update((known.get(src) or md5_of(src)).encode())
+    except FileNotFoundError as exc:
+        raise PackError(f"包 {pack.name} 缺文件：{exc.filename}") from exc
     return h.hexdigest()
 
 
-def ensure_initrd(pack, base_initrd, runtime_extra, vm_dir):
-    """生成/复用 `vm/initrd-<pack>.cpio.gz`（框架通用 + 包 patches + pack.env + EDID）。
-
-    哈希缓存：只有框架 initramfs、包内容或 runtime 附加项变了才重建（约 1 秒）。
-    """
+def ensure_initrd(pack, base_initrd, runtime_extra, vm_dir, *, compress=True):
+    """组装并缓存整机启动镜像。两种编码使用独立的缓存和元数据。"""
     os.makedirs(vm_dir, exist_ok=True)
-    out = os.path.join(vm_dir, f"initrd-{pack.name}.cpio.gz")
+    suffix = ".cpio.gz" if compress else ".cpio"
+    out = os.path.join(vm_dir, f"initrd-{pack.name}{suffix}")
     meta_path = out + ".meta.json"
 
+    # 哈希命中时不把整个补丁树、预设 AMR 再读进内存。复用同一份文件清单。
+    sources = pack.patch_sources()
+    runtime_extra = tuple(runtime_extra or ())
+    sig = {"format": 2, "base": md5_of(base_initrd), "pack": pack_signature(pack, sources),
+           # 附加项的内容和元数据都影响生成的 newc 记录。
+           "extra": hashlib.sha256(b"".join(
+               name.encode() + b"\0" + struct.pack("<II", mode, nlink) + hashlib.sha256(data).digest()
+               for name, mode, data, nlink in runtime_extra)).hexdigest()}
+    if os.path.exists(out) and os.path.exists(meta_path):
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                if json.load(f) == {**sig, "size": os.path.getsize(out)}:
+                    return out
+        except (OSError, ValueError):
+            pass
     extra = []
-    for dst, src, mode in pack.patch_sources():
-        if not os.path.exists(src):
-            raise PackError(f"包 {pack.name} 缺文件：{src}")
-        extra.append((dst.lstrip("/"), mode | 0o100000, open(src, "rb").read(), 1))
+    for dst, src, mode in sources:
+        with open(src, "rb") as f:
+            extra.append((dst.lstrip("/"), mode | 0o100000, f.read(), 1))
     if pack.xres and pack.yres:
         extra.append(("lib/firmware/edid/pen.bin", 0o100644, build_edid(pack.xres, pack.yres), 1))
     extra.append(("pack/pack.env", 0o100644, pack.env(), 1))
     rl = pack.replace_list()
     if rl:
         extra.append(("patches/replace.list", 0o100644, rl, 1))
-    extra.extend(runtime_extra or [])
+    extra.extend(runtime_extra)
 
-    sig = {"base": md5_of(base_initrd), "pack": pack_signature(pack),
-           # runtime 附加项按"名字 + 内容"进指纹：同一个名字换了内容也要重建
-           "extra": hashlib.sha256(b"".join(
-               name.encode() + hashlib.sha256(data).digest()
-               for name, _, data, _ in (runtime_extra or []))).hexdigest()}
-    if os.path.exists(out) and os.path.exists(meta_path):
+    # 组装失败不能截断上次可用的镜像。命中时还要排除中断写入留下的短文件。
+    payload = merge_initramfs(base_initrd, extra, compress=compress)
+    tmp = tempfile.NamedTemporaryFile(dir=vm_dir, prefix="initrd-", delete=False)
+    try:
+        with tmp:
+            tmp.write(payload)
+        # 即使新旧镜像大小相同，也不能让旧签名误认新文件。
         try:
-            if json.load(open(meta_path)) == sig:
-                return out
-        except (OSError, ValueError):
+            os.remove(meta_path)
+        except FileNotFoundError:
             pass
-    with open(out, "wb") as f:
-        f.write(merge_initramfs(base_initrd, extra))
-    json.dump(sig, open(meta_path, "w"))
+        os.replace(tmp.name, out)
+    finally:
+        try:
+            os.remove(tmp.name)
+        except FileNotFoundError:
+            pass
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump({**sig, "size": len(payload)}, f)
     return out
 
 

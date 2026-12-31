@@ -28,8 +28,18 @@ mount -t devpts devpts /dev/pts 2>/dev/null || true
 echo "### dictpen-vm initramfs (kernel $(uname -r)) ###"
 
 MODDIR=/lib/modules/$(uname -r)
+# Under TCG, starting find and head for every module costs several seconds.
+# The bundled kernel has conventional paths without whitespace. Preserve the
+# dependency order below and the first match for each module.
+module_files=$(find "$MODDIR" -name '*.ko' 2>/dev/null)
 for m in usb-common usbcore xhci-hcd xhci-pci mc soundcore snd snd-timer snd-pcm snd-hwdep snd-hda-core snd-intel-dspcfg snd-hda-codec snd-hda-intel ledtrig-audio snd-hda-codec-generic snd-seq-device snd-rawmidi snd-usbmidi-lib snd-usb-audio virtio_ring virtio virtio_pci_modern_dev virtio_pci_legacy_dev virtio_pci virtio_blk failover net_failover virtio_net evdev uinput drm drm_kms_helper drm_shmem_helper virtio_input ttm drm_ttm_helper drm_vram_helper bochs crc32c_generic libcrc32c erofs overlay crc16 mbcache jbd2 ext4 fat nls_cp437 nls_iso8859-1 vfat virtio-rng rfkill cfg80211 libarc4 mac80211 mac80211_hwsim ecc ecdh_generic bluetooth btintel btbcm btrtl btqca hci_uart x_tables ip_tables nf_defrag_ipv4 nf_defrag_ipv6 nf_conntrack nf_nat iptable_filter iptable_nat xt_MASQUERADE; do
-    ko=$(find $MODDIR -name "$m.ko" 2>/dev/null | head -n1)
+    ko=
+    for path in $module_files; do
+        if [ "${path##*/}" = "$m.ko" ]; then
+            ko=$path
+            break
+        fi
+    done
     if [ -n "$ko" ]; then
         # Module params on the kernel cmdline only work via userspace modprobe;
         # we load with busybox insmod, so pass params explicitly.
@@ -48,10 +58,16 @@ for m in usb-common usbcore xhci-hcd xhci-pci mc soundcore snd snd-timer snd-pcm
     fi
 done
 
-sleep 2
-echo "block devices: $(ls /dev/vd* /dev/sd* 2>/dev/null)"
+unset module_files
 
 ROOTDEV="${DICTPEN_ROOTDEV:-/dev/vda}"
+STATE_DEV="${DICTPEN_STATE:-/dev/vdb}"
+# Keep the original grace period for late block devices.
+if [ ! -b "$ROOTDEV" ] || [ ! -b "$STATE_DEV" ]; then
+    sleep 2
+fi
+echo "block devices: $(ls /dev/vd* /dev/sd* 2>/dev/null)"
+
 # rootfs 镜像的文件系统类型也是平台属性（rv1106 族是 erofs，cv18xx 族是 ext4），
 # 由 runtime 通过内核参数给出；这里不含任何机型信息。
 ROOTFSTYPE="${DICTPEN_ROOTFSTYPE:-erofs}"
@@ -95,7 +111,6 @@ fi
 # across reboots.  On a blank image the ext4 filesystem is created with the
 # guest's own e2fsprogs (run under chroot); any failure degrades gracefully to
 # the tmpfs behaviour so the VM always boots.
-STATE_DEV="${DICTPEN_STATE:-/dev/vdb}"
 STATE_OK=0
 if [ "$OVERLAY" = "1" ] && [ -b "$STATE_DEV" ]; then
     mkdir -p /state
@@ -128,14 +143,14 @@ fi
 # still read-only here.  So reclaim while /state is mounted directly.
 #
 # Two measured offenders on the 512 MiB disk (a7pro, RV1106):
-#   userdisk/swap/swap.file   257 MiB  vendor swapfile; the VM has 2 GiB RAM and
-#                                       used 0 bytes of it, so it is pure waste.
+#   userdisk/swap/swap.file   256 MiB  vendor swapfile, reclaimable before swapon.
 #   */applog, userdisk/corefile  log piles written by respawn loops.
 # userdisk/secondary is deliberately left alone: it is the directory miniapp
 # actively unpacks its app payload into (userdisk and userdata are separate
 # inodes, not a bind pair), so deleting it just wastes bandwidth on the next run.
 #   DICTPEN_STATE_TRIM=0        disable the reclaim
-#   DICTPEN_STATE_SWAPFILE=1    keep the vendor swapfile (default: remove)
+#   DICTPEN_STATE_SWAPFILE=auto reuse complete files on opted-in packs (default)
+#   DICTPEN_STATE_SWAPFILE=1    always keep; 0 always remove as in earlier versions
 if [ "$STATE_OK" = 1 ] && [ "${DICTPEN_STATE_TRIM:-1}" != 0 ]; then
     echo "### state: reclaim (disk may be full before the overlay mounts) ###"
 
@@ -152,18 +167,34 @@ if [ "$STATE_OK" = 1 ] && [ "${DICTPEN_STATE_TRIM:-1}" != 0 ]; then
         fi
     done
 
-    # Vendor swapfile: the vendor mkswap's /userdisk/swap/swap.file, which grows to
-    # 257 MiB and stays there.  It cannot be deleted while active, but it is only
-    # activated by the vendor's init *after* /init has switched root, so here it is
-    # still an inactive file and safe to drop.
-    if [ "${DICTPEN_STATE_SWAPFILE:-0}" = 1 ]; then
-        :
-    else
-        for f in /state/userdisk/swap/swap.file /state/userdata/swap/swap.file; do
-            [ -f "$f" ] || continue
-            rm -f "$f" 2>/dev/null && echo "state: removed vendor swapfile $f"
-        done
-    fi
+    # The firmware recreates a missing swap file in 1 KiB writes.
+    # Reuse the allocation on normal boots. Keep the old reclaim path on a
+    # tight disk, failed space check or interrupted allocation. The vendor
+    # still runs mkswap and swapon after switch_root.
+    for volume in /state/userdisk /state/userdata; do
+        f="$volume/swap/swap.file"
+        [ ! -L "$volume" ] && [ ! -L "$volume/swap" ] && [ -f "$f" ] || continue
+        case "${DICTPEN_STATE_SWAPFILE:-auto}" in
+            1) continue ;;
+            auto)
+                # Keep only a fully allocated file of the size the pack expects.
+                case "${ADAPT_SWAP_MIB:-256}" in
+                    256) bytes=268435456 ;;
+                    512) bytes=536870912 ;;
+                    *) bytes=0 ;;
+                esac
+                if [ "${ADAPT_FAST_SWAP:-0}" = 1 ] && [ "$bytes" -gt 0 ] && [ ! -L "$f" ] &&
+                   free_kb=$(df -Pk /state 2>/dev/null | awk 'NR==2 {print $4}') &&
+                   [ "${free_kb:-0}" -ge 65536 ] 2>/dev/null &&
+                   [ "$(stat -c %s "$f" 2>/dev/null)" = "$bytes" ] &&
+                   [ "$(stat -c %b "$f" 2>/dev/null)" -ge "$((bytes / 512))" ] 2>/dev/null; then
+                    echo "state: reusing vendor swapfile $f ($free_kb KiB free)"
+                    continue
+                fi
+                ;;
+        esac
+        rm -f "$f" 2>/dev/null && echo "state: removed vendor swapfile $f"
+    done
 fi
 
 # Prefer a state-backed overlay upper so runtime system tweaks also survive.
@@ -480,7 +511,7 @@ echo "corelog hook installed"
 
 # --- 扫描翻译（SCANTRANS）预加载开关 -----------------------------------------
 # 起机时「查词翻译」页会被预加载（实测把首页出现时间推迟 ~2 s）。`DICTPEN_SCAN=0`
-# （dpctl up --no-scan；快速启动固定走这一路）在 miniapp 起来之前（S97）改写应用
+# （dpctl up --no-scan）在 miniapp 起来之前改写应用
 # 注册表的 props：去掉 Bootup、Preload=false，页面就不再预加载。
 # 打开扫描翻译时只恢复**我们自己关过**的注册表（marker 记在状态盘里），
 # 不去动厂商/用户本来就关掉的东西。
@@ -527,14 +558,20 @@ if [ -d /patches/ap ] && [ "$AP" != "0" ] && [ "$ADAPT_AP" = "1" ] && [ -d "$TAR
     chmod 755 $TARGET/root/.vm/ap/hostapd \
         $TARGET/root/.vm/ap/iptables-legacy \
         $TARGET/root/.vm/ap/ld-linux-aarch64.so.1 2>/dev/null
-    cat > $TARGET/root/.vm/ap/hostapd.conf <<'APCONF'
+    # A separate SSID keeps the auto-added network in an existing state disk
+    # from connecting while a manual-mode guest is still starting its UI.
+    vm_ssid=Youdao-VM
+    if [ "${ADAPT_AP_MANUAL:-0}" = 1 ] && [ "$AP" != 1 ]; then
+        vm_ssid=Youdao-VM-Manual
+    fi
+    cat > $TARGET/root/.vm/ap/hostapd.conf <<APCONF
 # Virtual access point published by dictpen-vm (see README).
 # Open network on purpose: typing a passphrase on the pen's tiny touch UI
 # through the mouse bridge is impractical.  Add wpa=2 + wpa_passphrase here for
 # a WPA2 network.
 interface=wlan1
 driver=nl80211
-ssid=Youdao-VM
+ssid=$vm_ssid
 hw_mode=g
 channel=1
 auth_algs=1
@@ -569,8 +606,10 @@ setsid "$AP/ld-linux-aarch64.so.1" --library-path "$AP/lib" \
 # hwsim 的省电会让 hostapd 的空闲轮询丢 ACK；station 侧固定关掉。
 /usr/sbin/iw dev wlan0 set power_save off 2>/dev/null
 sleep 2
+ssid=Youdao-VM
+grep -qx 'ssid=Youdao-VM-Manual' "$AP/hostapd.conf" && ssid=Youdao-VM-Manual
 if grep -q "AP-ENABLED" /tmp/hostapd.log 2>/dev/null; then
-    echo "S00wifi-ap: AP 'Youdao-VM' up on wlan1" >/dev/kmsg
+    echo "S00wifi-ap: AP '$ssid' up on wlan1" >/dev/kmsg
 else
     echo "S00wifi-ap: hostapd did not start: $(tail -n 2 /tmp/hostapd.log 2>/dev/null | tr '\n' ' ')" >/dev/kmsg
 fi
@@ -578,10 +617,11 @@ fi
 # --- make sure the pen's station knows this AP ------------------------------
 # s7pro 的固件 wpa_supplicant.conf 只有占位 SSID，wlan0 会一直 SCANNING；
 # 把虚拟 AP 的开放网络补进去（已存在则不动）。文件由各包的 wifi 栈读取。
-for CFG in /userdata/cfg/wpa_supplicant.conf /data/cfg/wpa_supplicant.conf; do
-    [ -f "$CFG" ] || continue
-    if ! grep -q 'ssid="Youdao-VM"' "$CFG" 2>/dev/null; then
-        cat >> "$CFG" <<'WPAVM'
+if [ "$ssid" = Youdao-VM ]; then
+    for CFG in /userdata/cfg/wpa_supplicant.conf /data/cfg/wpa_supplicant.conf; do
+        [ -f "$CFG" ] || continue
+        if ! grep -q 'ssid="Youdao-VM"' "$CFG" 2>/dev/null; then
+            cat >> "$CFG" <<'WPAVM'
 
 network={
     ssid="Youdao-VM"
@@ -589,10 +629,11 @@ network={
     priority=2
 }
 WPAVM
-        echo "S00wifi-ap: added Youdao-VM to $CFG" >/dev/kmsg
-    fi
-done
-/usr/sbin/wpa_cli -p /var/run/wpa_supplicant -i wlan0 reconfigure 2>/dev/null
+            echo "S00wifi-ap: added Youdao-VM to $CFG" >/dev/kmsg
+        fi
+    done
+    /usr/sbin/wpa_cli -p /var/run/wpa_supplicant -i wlan0 reconfigure 2>/dev/null
+fi
 
 # --- uplink: NAT the AP's clients out through eth0 --------------------------
 # The AP lives inside this guest, so a client's packets really do arrive on
@@ -621,7 +662,19 @@ APHOOK
 # The pen's wifi-manager starts wpa_supplicant, but several firmwares leave the
 # station scanning even when a matching network block exists (s7pro).  Once the
 # control socket is up, select the virtual AP's network and keep it associated.
-[ "$1" = start ] || exit 0
+case "$1" in
+    start) /bin/sh "$0" connect </dev/null >/dev/null 2>&1 & exit 0 ;;
+    connect) ;;
+    *) exit 0 ;;
+esac
+# Manual mode leaves the station configuration and connection to the user.
+grep -qx 'ssid=Youdao-VM-Manual' /root/.vm/ap/hostapd.conf 2>/dev/null && exit 0
+# S45vm-wifi may still be acquiring a lease. Its bounded retry loop normally
+# removes the marker itself. Recover even if that worker was killed.
+n=0
+while [ -d /dev/.vm-wifi-pending ] && [ "$n" -lt 75 ]; do
+    n=$((n + 1)); sleep 1
+done
 [ -e /sys/class/net/wlan0 ] || exit 0
 WPA=""
 for c in /usr/sbin/wpa_cli /sbin/wpa_cli /usr/bin/wpa_cli; do
@@ -636,9 +689,13 @@ while [ $n -lt 60 ]; do
 done
 id=$("$WPA" -p /var/run/wpa_supplicant -iwlan0 list_networks 2>/dev/null | awk -F'	' '$2=="Youdao-VM"{print $1; exit}')
 [ -n "$id" ] || exit 0
-"$WPA" -p /var/run/wpa_supplicant -iwlan0 select_network "$id" >/dev/null 2>&1
-"$WPA" -p /var/run/wpa_supplicant -iwlan0 reassociate >/dev/null 2>&1
-echo "S99wifi-link: selected Youdao-VM (network $id)" >/dev/kmsg
+# Reassociating an already connected station drops its link during app startup.
+if ! echo "$out" | grep -qx 'wpa_state=COMPLETED' ||
+   ! echo "$out" | grep -qx 'ssid=Youdao-VM'; then
+    "$WPA" -p /var/run/wpa_supplicant -iwlan0 select_network "$id" >/dev/null 2>&1
+    "$WPA" -p /var/run/wpa_supplicant -iwlan0 reassociate >/dev/null 2>&1
+    echo "S99wifi-link: selected Youdao-VM (network $id)" >/dev/kmsg
+fi
 
 # Wait for a DHCP lease on the emulated link; some firmwares never run DHCP on
 # wlan0 (x5pro lands on 169.254/16).  Fall back to a static AP-subnet address
@@ -676,6 +733,22 @@ echo "S99wifi-link: wlan0 $ip4" >/dev/kmsg
 LINKEOF
     chmod +x $TARGET/etc/init.d/S99wifi-link
     echo "S99wifi-link hook installed"
+elif [ "$AP" = 0 ]; then
+    # 持久 overlay 可能还留有之前写入的热点和自动重连脚本。仅本次启动遮住它们。
+    (
+        for name in S00wifi-ap S99wifi-link; do
+            hook="$TARGET/etc/init.d/$name"
+            [ -f "$hook" ] && [ ! -L "$hook" ] || continue
+            grep -q 'Youdao-VM' "$hook" && grep -q "$name:" "$hook" || continue
+            tmp=$(mktemp /tmp/skip-ap.XXXXXX) || continue
+            if printf '#!/bin/sh\nexit 0\n' >"$tmp" && chmod 755 "$tmp" && mount --bind "$tmp" "$hook"; then
+                echo "ap: disabled $name for this boot"
+            else
+                echo "ap: could not disable $name" >&2
+            fi
+            rm -f "$tmp"
+        done
+    )
 fi
 
 # --- virtual Bluetooth controller (hci0) ------------------------------------
@@ -817,6 +890,25 @@ if [ -d /patches/hooks ]; then
         . "/patches/hooks/$h" || echo "pack hook $h 失败(rc=$?)"
     done
 fi
+
+# 部分固件的 Dropbear 在发送 SSH 版本信息前反查客户端地址。
+# QEMU user 网络把回环转发显示为网关 10.0.2.2。离线时直接从本次启动的
+# hosts 副本解析，保留已有映射和权限，不改固件与持久层中的 hosts。
+(
+    hosts="$TARGET/etc/hosts"
+    [ -x "$TARGET/usr/sbin/dropbear" ] && [ ! -L "$TARGET/etc" ] &&
+        [ -f "$hosts" ] && [ ! -L "$hosts" ] || exit 0
+    grep -Eq '^[[:space:]]*10[.]0[.]2[.]2([[:space:]]|$)|(^|[[:space:]])dictpen-gateway[.]invalid([[:space:]]|$)' "$hosts"
+    [ "$?" = 1 ] || exit 0
+    copy=$(mktemp /tmp/vm-hosts.XXXXXX) || exit 0
+    if cp -p "$hosts" "$copy" && printf '\n10.0.2.2 dictpen-gateway.invalid\n' >> "$copy" &&
+        mount --bind "$copy" "$hosts"; then
+        echo "dropbear: local gateway name ready"
+    else
+        echo "dropbear: keeping original hosts"
+    fi
+    rm -f "$copy"
+)
 
 if [ -n "$INIT" ] && [ -x "$TARGET$INIT" ]; then
     # paint the Youdao boot logo onto the display once the DRM fb exists

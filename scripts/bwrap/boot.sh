@@ -57,6 +57,13 @@ for d in data userdata userdisk; do
     fi
 done
 mkdir -p root/{vfb,tmp,run/dbus,run/user/1000,var/run,userdata/applog} input/by-path disk/by-uuid
+# A bwrap session has a temporary upper layer. Give its services a shared,
+# empty crash directory too. Replaying old whole-VM dumps through the serial
+# log can take longer than launching the app. The state drive stays read-only.
+if [ -d root/userdisk/corefile ] && [ ! -L root/userdisk ] && [ ! -L root/userdisk/corefile ]; then
+    mkdir tmp/session-corefile
+    mount --bind tmp/session-corefile root/userdisk/corefile
+fi
 # Match the reference runtime's UUID directory using the mounted state disk.
 state_uuid=$(blkid -s UUID -o value /dev/disk/by-id/virtio-pen-state)
 if [ -n "$state_uuid" ]; then
@@ -141,6 +148,20 @@ if [ -f armhf-preload.c ]; then
         arm-linux-gnueabihf-gcc -shared -nostdlib -fPIC -O2 armhf-preload.c -o "$DICTPEN_MODEL_SHIM.tmp"
         mv "$DICTPEN_MODEL_SHIM.tmp" "$DICTPEN_MODEL_SHIM"
     fi
+fi
+# 内核与 initramfs 来自本次启动的 Debian。只写专用临时盘，导出
+# 失败时仍允许本次普通启动，宿主会校验两个长度和 SHA-256。
+out=/dev/disk/by-id/virtio-pen-boot
+if [ -b "$out" ]; then
+    export_boot() {
+        local kernel="/boot/vmlinuz-$(uname -r)" initrd="/boot/initrd.img-$(uname -r)"
+        local lengths hashes
+        lengths=$(stat -Lc %s "$kernel" "$initrd" | paste -sd ' ') || return 1
+        hashes=$(sha256sum "$kernel" "$initrd" | cut -d' ' -f1 | paste -sd ' ') || return 1
+        { printf '%s %s\n' "$lengths" "$hashes"; cat "$kernel" "$initrd"; } |
+            dd of="$out" bs=1M conv=fsync status=none
+    }
+    export_boot || echo "BWRAP_BOOT_EXPORT_FAILED"
 fi
 export DICTPEN_VFB_SHIM="$shim"
 if [ -f app.amr ]; then

@@ -16,6 +16,7 @@ from ..input import mapper
 from ..input.grab import PointerGrab
 from ..input.keymap import KeyMapper
 from .canvas import Canvas
+from .frame_relay import FrameRelay
 from .settings_dialog import SettingsDialog
 
 log = vlog.get("window")
@@ -38,8 +39,12 @@ class SignalBridge(QObject):
     resolution = Signal(int, int)
     state = Signal(str, str)
 
+    def __init__(self):
+        super().__init__()
+        self._frames = FrameRelay(self)
+
     def push_frame(self, frame) -> None:
-        self.frame.emit(frame)
+        self._frames.submit(frame)
 
     def push_resolution(self, w: int, h: int) -> None:
         self.resolution.emit(w, h)

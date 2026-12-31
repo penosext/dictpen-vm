@@ -37,4 +37,14 @@ if [ ! -d /userdata/DictPenData/CapData ]; then
 fi
 
 LOG_FILE=/userdata/applog/DictPen_`date +%Y%m%d_%H%M%S`.log
+# 显示初始化已经结束，第一份应用可以直接打开按键设备。未就绪时仍由 S50 处理。
+if ! grep -qw 'DICTPEN_EARLY_KEYS=0' /proc/cmdline && [ -x /usr/bin/vm-keys-apply ]; then
+    /usr/bin/vm-keys-apply
+    if [ -p /tmp/fake-keys.fifo ] && [ -c /dev/input/by-path/gpio-keys ]; then
+        echo "vm-keys: starting final miniapp" >/dev/kmsg
+    fi
+fi
 /usr/bin/miniapp > $LOG_FILE 2>&1
+rc=$?
+echo "vm-keys: final miniapp exited ($rc)" >/dev/kmsg
+exit "$rc"

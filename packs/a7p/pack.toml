@@ -35,8 +35,8 @@ xres     = 1020
 yres     = 266
 rotation = 270
 bpp      = 32
-# RV1106 falcon 按 RGBA 写、bochs 按 BGRA 扫（a6pro/a7pro 实测红蓝颠倒）；
-# 由 vmgui/dpctl 在宿主呈现时交换 R/B，客机帧不动。
+# RV1106 的 falcon 输出 RGBA，bochs 扫描 BGRA。宿主按通道顺序解读一次。
+# 与其他机型一样，正确的首页主题为蓝色。旧版曾错显为红棕色。
 swap_rb  = true
 
 [audio]
@@ -45,12 +45,15 @@ swap_rb  = true
 cards = 3
 
 [adapt]                                        # a7pro 同族的经验适配
+snapshot_home = "tiles"                        # 等按键初始化、应用重启和桌面绘制完成再保存快照
+single_slot = true                             # 单系统镜像，跳过实体 A/B 槽检查
+fast_swap   = true                             # 优先复用或预分配交换文件，失败后再写入
 touchbridge = "patches/touchbridge.pl"         # 通用触摸桥：面板尺寸自读 cfg.json（1020×240）
 cfg_overlay = "patches/cfg.json.overrides"     # direction=0 + bpp=32（tp 原值就是 axs_ts）
 battery     = true                             # 伪造健康电量（VM 没有 RK816）
 license     = true                             # 开机写开发凭证
 ap          = true                             # wlan1 虚拟热点
-hooks       = ["patches/vm-keys.sh"]           # 实体键三件套（model bind + uinput helper）
+hooks       = ["../_shared/portrait.sh", "patches/vm-keys.sh"]
 extra       = ["patches/vm-keys.pl", "patches/vm-keys-apply", "patches/vm-keys.env", "patches/S50vm-keys"]
 
 [adapt.replace]                                # 覆盖 guest 文件
@@ -70,6 +73,16 @@ extra       = ["patches/vm-keys.pl", "patches/vm-keys-apply", "patches/vm-keys.e
 #   libfalcon.so       —— fourcc AR24/RG16 → XR24（bochs 只有 XR24，不补可能黑屏）
 #   libydhal_devices.so —— yd_hal_verify_license 恒真（否则约 5 分钟后重校验跳「验证引导」）
 
+# 整机启动可并行校验四段 SHA-256。节名对应下方 [checks] 的整文件 MD5。
+[boot_checks."970e5d9e985a7f49e8e82b35a8e21c37"]
+bytes = 1043034112
+sha256 = [
+  "afecf41f31c3d8e94aa7559e2a10dbf12c42933808a1aa3f80adad20415b860a",
+  "a04d1f3f06aa21379897e968cb6504aca89618ec23613f55e55d1611aefc1670",
+  "a2b8b2c8002e6676c887a632d4d85d105053bcbef8e130f6d7fedafe0d8e319e",
+  "d7351f554e0b3fdd981ba8ac450ed13456c8f5ecf285eb42d51cf54fb460cae5",
+]
+
 [checks]
 "images/a7p-rootfs.img" = { md5 = "970e5d9e985a7f49e8e82b35a8e21c37" }
 "images/a7p-boot.img"   = { md5 = "50999a85646aaaa2bd808c71e50f3927" }
@@ -79,6 +92,8 @@ extra       = ["patches/vm-keys.pl", "patches/vm-keys-apply", "patches/vm-keys.e
 size_mb = 1024
 
 [bwrap]
+# 开发会话等首页图标完成初始化后再通知固件进入二阶段。
+dev_phase2_ready_log = "homeModeIconShow="
 amr_touch_fifo = true
 amr_battery = true
 amr_boot_notify = "/usr/bin/notify_APP_run_2nd.sh"

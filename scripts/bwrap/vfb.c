@@ -62,7 +62,7 @@ static void vfb_log(const char *msg)
     }
 }
 
-static void meta_write(void)
+static void meta_write(int initial)
 {
     char buf[256];
     int n, fd;
@@ -70,7 +70,8 @@ static void meta_write(void)
                  "w=%d\nh=%d\nbpp=%d\nstride=%d\nsize=%d\nyoffset=%d\nxoffset=%d\nseq=%d\n",
                  g_var.xres, g_var.yres, g_var.bits_per_pixel, g_stride, g_size,
                  g_var.yoffset, g_var.xoffset, g_seq);
-    fd = raw_open(g_meta, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    /* 另一个进程加载本库时不能重置正在显示的页和翻页序号。 */
+    fd = raw_open(g_meta, O_WRONLY | O_CREAT | (initial ? O_EXCL : O_TRUNC), 0666);
     if (fd < 0) return;
     if (n > 0) sc(SYS_write, fd, (long)buf, n, 0);
     sc(SYS_close, fd, 0, 0, 0);
@@ -131,7 +132,7 @@ static void vfb_init(void)
         sc(SYS_write, fd, (long)&z, 1, 0);
     }
     sc(SYS_close, fd, 0, 0, 0);
-    meta_write();
+    meta_write(1);
     g_ready = 1;
     vfb_log("vfb: init ok");
 }
@@ -239,7 +240,7 @@ int ioctl(int fd, unsigned long req, ...)
             g_var.yoffset = v->yoffset;
             g_var.xoffset = v->xoffset;
             g_var.activate = v->activate;
-            meta_write();
+            meta_write(0);
             memcpy(v, &g_var, sizeof(g_var));
             return 0;
         }
@@ -253,7 +254,7 @@ int ioctl(int fd, unsigned long req, ...)
                 g_var.yoffset = v->yoffset;
                 g_var.xoffset = v->xoffset;
                 g_seq++;
-                meta_write();
+                meta_write(0);
             }
             return 0;
         }

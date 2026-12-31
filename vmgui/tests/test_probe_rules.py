@@ -117,6 +117,53 @@ class TestParse(unittest.TestCase):
         # `(deleted)`，命中的其实是脚本里那行注释 —— 注释一剔掉就假红了（Q72）。
         self.assertIn(r'sub(/ \(deleted\)$/, "", t)', P.script())
 
+    def test_fd_scan_streams_the_listing_once(self):
+        script = P.script()
+        self.assertEqual(script.count("ls -l /proc/[0-9]*/fd"), 1)
+        self.assertNotIn("L=$(ls -l", script)
+        self.assertIn(P._FD_MATCH_AWK + "' | sort -u | awk '" + P._FD_NAMES_AWK, script)
+
+
+@unittest.skipIf(shutil.which("awk") is None, "这台宿主没有 awk")
+class TestInputFdAwk(unittest.TestCase):
+    def _scan(self, listing, real="", tp="", names=()):
+        import subprocess
+
+        def awk(program, text, *args):
+            return subprocess.run(["awk", *args, program], input=text, cwd=tmp, check=True,
+                                  capture_output=True, text=True, encoding="utf-8").stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for pid, name in names:
+                folder = os.path.join(tmp, str(pid))
+                os.mkdir(folder)
+                with open(os.path.join(folder, "comm"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(name + "\n")
+            pairs = awk(P._FD_MATCH_AWK, listing, "-v", "pat=" + real, "-v", "pat2=" + tp)
+            ordered = "".join(sorted(set(pairs.splitlines(keepends=True))))
+            return P.parse(awk(P._FD_NAMES_AWK.replace('"/proc/"', '"./"'), ordered))
+
+    def test_first_holder_and_shared_devices(self):
+        v = self._scan(
+            "/proc/2/fd:\n0 -> /dev/input/event2\n1 -> /dev/input/event2\n"
+            "/proc/11/fd:\n0 -> /dev/input/event21\n1 -> /dev/input/mouse0\n"
+            "/proc/12/fd:\n3 -> /dev/input/event2 (deleted)\n4 -> /dev/input/mouse1\n"
+            "/proc/13/fd:\n4 -> /dev/input/by-path/axs_ts\n",
+            "/dev/input/event2", "/dev/input/by-path/axs_ts",
+            [(2, "app"), (11, "perl"), (12, "weston"), (13, "via-link")])
+        self.assertEqual(v, {"holder": "12:weston", "readers": "perl weston app",
+                             "mice": "perl weston"})
+
+    def test_symlink_and_absent_comm_do_not_leak_previous_name(self):
+        v = self._scan("/proc/5/fd:\n0 -> /dev/input/event21\n"
+                       "/proc/6/fd:\n1 -> /dev/input/by-path/axs_ts\n2 -> /dev/input/mouse0\n",
+                       tp="/dev/input/by-path/axs_ts", names=[(5, "perl")])
+        self.assertEqual(v, {"holder": "6:", "readers": "perl", "mice": ""})
+
+    def test_no_input_devices_still_reports_empty_fields(self):
+        self.assertEqual(self._scan("/proc/25/fd:\n0 -> /dev/null\n1 -> socket:[42]\n"),
+                         {"holder": "", "readers": "", "mice": ""})
+
 
 class TestProbeExtendedKeys(unittest.TestCase):
     """#75 新加的三个键：`ap`（虚拟热点三态）与身份尾号（`sn`/`uuid`）。"""

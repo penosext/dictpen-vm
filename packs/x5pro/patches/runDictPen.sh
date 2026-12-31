@@ -27,4 +27,6 @@ if [ ! -d /userdata/DictPenData/CapData ]; then
 fi
 
 LOG_FILE=/userdata/applog/DictPen_`date +%Y%m%d_%H%M%S`.log
+# 让首次启动的 HAL 就能打开 Home 键设备，避免重启或同时运行两个应用。
+/usr/bin/vm-keys-apply
 /usr/bin/miniapp > $LOG_FILE 2>&1

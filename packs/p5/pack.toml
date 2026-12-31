@@ -48,6 +48,9 @@ ui_h     = 266
 cards = 3
 
 [adapt]
+# 快速快照只在首页稳定后保存。高度不含上下留边，分隔线坐标相对虚拟屏幕。
+snapshot_home = { height = 266, cuts = [232, 449] }
+snapshot_scan = true  # 关闭扫描预加载后，查词页可能只有返回键。
 battery     = true                          # 伪造健康电量（VM 没有 RK805 PMIC）
 license     = true                          # 开机写开发凭证
 ap          = true                          # wlan1 虚拟热点
@@ -83,6 +86,16 @@ extra       = ["../_shared/weston.tar", "../_shared/weston9.tar",
 # libyshake_class 桩化：ShakeClassRKNN（摇一摇分类，RKNN 模型）住在单独的
 # libyshake_class.so；rknn_init 桩后它不检查失败继续用空上下文仍崩，整库桩化。
 "patches/libyshake_class.so"   = "/oem/YoudaoDictPen/output/libs/libyshake_class.so"
+
+# 整机启动可并行校验四段 SHA-256。节名对应下方 [checks] 的整文件 MD5。
+[boot_checks."6e00f9996b9514ad7f6284d7b1f753a6"]
+bytes = 2097152000
+sha256 = [
+  "1f5822a478504e679b64a9ab3ef93666944516c7a3018ed284ed1db583ee15de",
+  "9ea280184641dfbcb4ef5318b5f9415e1e357ad8c4308e203f4ded461a78ea3f",
+  "044e6254b5d64c2a9baf333eee9aed8ac03b599ac70e9fafa5d707bd383115bc",
+  "77cf23d4c516cccabee18068a7985e88d8834b5adeab3be165dc1caa861a37f4",
+]
 
 [checks]
 "images/p5-rootfs.img" = { md5 = "6e00f9996b9514ad7f6284d7b1f753a6" }

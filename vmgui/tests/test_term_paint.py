@@ -126,6 +126,43 @@ class TestCombiningCell(unittest.TestCase):
         v.close()
 
 
+class TestPartialClip(unittest.TestCase):
+    def setUp(self):
+        self.v = TerminalView()
+        self.addCleanup(self.v.close)
+        self.v._cell_w, self.v._cell_h, self.v._ascent = 10., 18., 13.
+        self.img = QImage(60, 54, QImage.Format_ARGB32_Premultiplied)
+        self.img.fill(QColor("magenta"))
+
+    def test_disjoint_updates_preserve_the_gap(self):
+        region = QRegion(0, 0, 60, 18).united(QRegion(0, 36, 60, 18))
+        untouched = self.img.copy(0, 18, 60, 18)
+        self.v.paint_to(self.img, region)
+        self.assertEqual(self.img.copy(0, 18, 60, 18), untouched)
+        self.assertEqual(self.img.pixelColor(0, 0), self.v._bg())
+
+    def test_adjacent_wide_cell_respects_dirty_region(self):
+        self.v._visible_rows = lambda: [(0, (Cell("W", wide=True),)), (1, ())]
+        untouched = self.img.copy(0, 0, 60, 18)
+        self.v.paint_to(self.img, QRegion(0, 18, 60, 18))
+        self.assertEqual(self.img.copy(0, 0, 60, 18), untouched)
+
+    def test_each_preedit_cell_respects_the_original_clip(self):
+        self.v._cursor_cell = lambda: (0, 0)
+        self.v._paint_cursor = lambda painter: None
+        self.v._preedit = "ABC"
+        self.v._frame = self.v.model.take_frame()
+        self.v._visible_rows = lambda: []
+        painted = self.img.copy()
+        self.v.paint_to(painted)
+        middle = QRect(10, 0, 10, 18)
+        expected = self.img.copy()
+        self.v.paint_to(self.img, QRegion(middle))
+        self.assertEqual(self.img.copy(middle), painted.copy(middle))
+        for x in (0, 20):
+            self.assertEqual(self.img.copy(x, 0, 10, 18), expected.copy(x, 0, 10, 18))
+
+
 class OverflowView(TerminalView):
     """模拟中文字形越过行盒 1px，专门验证 ±1 行规则。"""
 

@@ -13,8 +13,9 @@ Usage: python scripts/build-initramfs.py
 """
 import gzip
 import os
-import struct
 import sys
+
+from packlib import write_cpio
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(ROOT, "tools")
@@ -73,30 +74,26 @@ MODULES = [
 entries = []  # (name, mode, data, nlink)
 
 
+def find_modules(moddir, names):
+    """Look up each requested basename once, keeping the first os.walk match."""
+    missing = set(names)
+    paths = {}
+    for directory, _, files in os.walk(moddir):
+        for name in files:
+            if name in missing:
+                paths[name] = os.path.join(directory, name)
+                missing.remove(name)
+        if not missing:
+            break
+    return paths
+
+
 def add_dir(name, mode=0o755):
     entries.append((name, mode | 0o40000, b"", 2))
 
 
 def add_file(name, data, mode=0o755):
     entries.append((name, mode | 0o100000, data, 1))
-
-
-def build_cpio(entries):
-    out = bytearray()
-    ino = 100
-    for name, mode, data, nlink in entries:
-        ino += 1
-        nfield = struct.pack(">13I", ino, mode, 0, 0, nlink, 0, len(data),
-                             0, 0, 0, 0, len(name) + 1, 0)
-        out += b"070701" + b"".join(f"{v:08X}".encode() for v in struct.unpack(">13I", nfield))
-        out += name.encode() + b"\0"
-        out += b"\0" * ((4 - len(out) % 4) % 4)
-        out += data
-        out += b"\0" * ((4 - len(data) % 4) % 4)
-    trailer = b"TRAILER!!!"
-    out += b"070701" + b"0" * 104 + trailer + b"\0"
-    out += b"\0" * ((4 - len(out) % 4) % 4)
-    return bytes(out)
 
 
 def main():
@@ -184,15 +181,12 @@ def main():
                              open(src, "rb").read(), 0o644)
         print("packed iptables-legacy (aarch64) for the AP uplink")
 
+    modules = find_modules(MODDIR, MODULES)
     for m in MODULES:
-        hits = []
-        for dirpath, _, files in os.walk(MODDIR):
-            if m in files:
-                hits.append(os.path.join(dirpath, m))
-        if not hits:
+        if m not in modules:
             print(f"warn: module {m} not found", file=sys.stderr)
             continue
-        rel = os.path.relpath(hits[0], MODDIR)  # <ver>/kernel/.../<m>.ko
+        rel = os.path.relpath(modules[m], MODDIR)  # <ver>/kernel/.../<m>.ko
         acc = "lib/modules"
         for p in rel.split(os.sep)[:-1]:
             acc = f"{acc}/{p}"
@@ -207,9 +201,9 @@ def main():
                 print(f"using patched {target}")
                 add_file(target, open(patched_ko, "rb").read())
                 continue
-        add_file(target, open(hits[0], "rb").read())
+        add_file(target, open(modules[m], "rb").read())
 
-    raw = build_cpio(entries)
+    raw = write_cpio(entries)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "wb") as f:
         f.write(gzip.compress(raw, 6))

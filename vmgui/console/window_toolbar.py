@@ -544,6 +544,7 @@ class ToolbarMixin:
         # 画面上的一切都**属于旧那台**：最后一帧、缩放档、被拖过的窗口形状。换目标还留着它们，
         # 人看到的就是"新设备名字下挂着旧机器的画面"（再叠上旧面板的裁切线，像是被裁/错位）。
         # 清帧不是"看不见了"——空态会写「等待虚拟机画面…」，新机第一帧到了自己套窗口。
+        self._frame_relay.clear()
         self.canvas.clear()
         self._zoom = None
         self._user_sized = False

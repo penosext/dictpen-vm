@@ -4,8 +4,9 @@
 # 用 udhcpc 拿租约，并向应用上报 wifi 事件）。
 #
 # 顺序依赖：S00wifi-ap 先把 wlan1 起成 AP；dnsmasq（S80）才发租约，
-# 所以 udhcpc 要重试。open 网络是故意的：笔的触摸 UI 上输密码不现实。
+# S99wifi-link 在它之后获取地址。开放热点免去在触屏上输入密码。
 [ "$1" = start ] || exit 0
+grep -qw DICTPEN_AP=0 /proc/cmdline && exit 0
 
 LOG=/userdata/applog
 mkdir -p /data/cfg /var/run/wpa_supplicant "$LOG"
@@ -46,17 +47,7 @@ rm -f /var/run/wpa_supplicant/wlan0
 /usr/sbin/wpa_supplicant -B -Dnl80211 -iwlan0 -c /data/cfg/wpa_supplicant.conf \
     >>$LOG/vm-wifi.log 2>&1
 
-# 关联 + 租约（dnsmasq 可能还没起来，重试）
-i=0
-while [ $i -lt 30 ]; do
-    if iw dev wlan0 link 2>/dev/null | grep -q '^Connected'; then
-        udhcpc -i wlan0 -T 1 -t 1 -n -q >/dev/null 2>&1 && break
-    fi
-    sleep 1
-    i=$((i + 1))
-done
-echo "x3s342: wifi link after ${i}s: $(iw dev wlan0 link 2>/dev/null | head -2 | tr '\n' ' ')" >>$LOG/vm-wifi.log
-
-# 厂商 wifi-manager：等 wpa_supplicant 出现后自己 attach
-setsid /usr/bin/runWifiMgr >>$LOG/vm-wifi.log 2>&1 < /dev/null &
+# 先让厂商管理器接管控制接口。它会重设连接，不能等 S99 完成 DHCP 再启动。
+# S80 启动后，S99wifi-link 会在需要时重新选网、获取租约并处理静态地址回退。
+setsid /usr/bin/runWifiMgr >>$LOG/vm-wifi.log 2>&1 </dev/null &
 exit 0

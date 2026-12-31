@@ -93,8 +93,6 @@ def cli_overrides(args) -> dict:
         out.setdefault("display", {})["crop"] = _crop(args.crop)
     if args.no_grab:
         out.setdefault("input", {}).setdefault("grab", {})["enabled"] = False
-    if getattr(args, "console", False):
-        out.setdefault("display", {})["frame_poll_ms"] = 200      # 决策 #29：不动 DEFAULTS 的 30
     return out
 
 

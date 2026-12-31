@@ -68,15 +68,18 @@ mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 # 经 Debian loader 起，comm 是 ld-linux-aarch64，pidof 认不到，按 /proc 命令行认
 weston_alive() {
     for p in /proc/[0-9]*; do
-        cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+        # Most processes are unrelated. Avoid spawning tr for every PID under TCG.
+        [ "$p/exe" -ef "$W/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1" ] ||
+            [ "$p/exe" -ef "$W9/usr/bin/weston" ] || continue
+        cmd=$(tr '\0' ' ' 2>/dev/null < "$p/cmdline") || continue
         case "$cmd" in */userdata/debweston9/*weston*) return 0;; esac
     done
     return 1
 }
 W=/userdata/debweston
 W9=/userdata/debweston9
-weston_alive || rm -f "$XDG_RUNTIME_DIR/wayland-0" "$XDG_RUNTIME_DIR/wayland-0.lock"
 if ! weston_alive; then
+    rm -f "$XDG_RUNTIME_DIR/wayland-0" "$XDG_RUNTIME_DIR/wayland-0.lock"
     setsid "$W/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1" \
         --library-path "$W9/usr/lib/aarch64-linux-gnu/weston:$W9/usr/lib/aarch64-linux-gnu:$W/usr/lib/aarch64-linux-gnu:$W/lib/aarch64-linux-gnu" \
         "$W9/usr/bin/weston" --backend=drm-backend.so --use-pixman \
@@ -101,8 +104,7 @@ export ALSA_LIB_ADD_GAIN=1
 # （BTN_TOUCH + ABS_X/ABS_Y，800x254），再把这个节点软链到 cfg 的 tp 路径。
 if [ -x /userdata/touchbridge.bin ]; then
     for p in /proc/[0-9]*; do
-        c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
-        case "$c" in */userdata/touchbridge.bin*) kill "${p#/proc/}" 2>/dev/null;; esac
+        [ "$p/exe" -ef "/userdata/touchbridge.bin" ] && kill "${p#/proc/}" 2>/dev/null
     done
     setsid /userdata/touchbridge.bin /dev/input/event1 800 254 \
         >$LOG/vm-touchbridge.log 2>&1 < /dev/null &
@@ -128,8 +130,7 @@ fi
 # 否则应用侧 [YButtonEventAdapter] [init] m_homeModule.init failed 会一直在。
 if [ -x /userdata/fakekeys.bin ]; then
     for p in /proc/[0-9]*; do
-        c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
-        case "$c" in */userdata/fakekeys.bin*) kill "${p#/proc/}" 2>/dev/null;; esac
+        [ "$p/exe" -ef "/userdata/fakekeys.bin" ] && kill "${p#/proc/}" 2>/dev/null
     done
     setsid /userdata/fakekeys.bin adc-keys platform-adc-keys-event 115 \
         >$LOG/vm-fakekeys.log 2>&1 < /dev/null &

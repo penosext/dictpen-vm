@@ -1831,7 +1831,6 @@ class TestPackSwitcher(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "vm_running", runs[0])
         self.addCleanup(setattr, W.harness, "current_pack", runs[1])
         self.addCleanup(setattr, W.harness, "stop_vm", runs[2])
-        self.addCleanup(restore_thread, runs[3])
         stopped = []
         W.harness.stop_vm = lambda force=False: stopped.append(force) or (0, "poweroff ok")
         Box = _make_box("ok")
@@ -1873,7 +1872,6 @@ class TestPackSwitcher(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "vm_running", runs[0])
         self.addCleanup(setattr, W.harness, "current_pack", runs[1])
         self.addCleanup(setattr, W.harness, "stop_vm", runs[2])
-        self.addCleanup(restore_thread, runs[3])
         W.harness.stop_vm = lambda force=False: (1, "guest 不认")
         self.addCleanup(restore_all, "QMessageBox",
                         install_all("QMessageBox", _make_box("ok")))
@@ -1904,7 +1902,6 @@ class TestPackSwitcher(unittest.TestCase):
         self.addCleanup(setattr, W.harness, "vm_running", runs[0])
         self.addCleanup(setattr, W.harness, "current_pack", runs[1])
         self.addCleanup(setattr, W.harness, "stop_vm", runs[2])
-        self.addCleanup(restore_thread, runs[3])
         saved_start = W.harness.start_vm
         W.harness.start_vm = lambda pack, fresh=False, **k: (0, f"up {pack}")
         self.addCleanup(setattr, W.harness, "start_vm", saved_start)
@@ -1970,8 +1967,7 @@ class TestPackSwitcher(unittest.TestCase):
         返回 `(旧值列表, 线程里真正跑过的目标名)`。桩线程**同步执行**，
         于是 `emit` 直接落到 `_on_dpctl`，断言不用等真线程。"""
         from vmgui.console import window as W
-        old = (W.harness.vm_running, W.harness.current_pack, W.harness.stop_vm,
-               W.threading.Thread, W.QMessageBox)
+        old = (W.harness.vm_running, W.harness.current_pack, W.harness.stop_vm)
         ran = []
 
         class _Sync:
@@ -1992,7 +1988,7 @@ class TestPackSwitcher(unittest.TestCase):
             def join(self, timeout=None):
                 return None
 
-        install_thread(_Sync)
+        self.addCleanup(restore_thread, install_thread(_Sync))
         W.harness.vm_running = lambda: True
         W.harness.current_pack = lambda: "x6pro"
         return old, ran
@@ -2196,12 +2192,12 @@ class TestConsoleFast(unittest.TestCase):
             def join(self, timeout=None):
                 return None
 
-        W.harness.start_vm_fast = lambda pack: (calls.append(pack) or (0, "ok"))
+        W.harness.start_vm_fast = lambda pack, *, vnc=False: (calls.append((pack, vnc)) or (0, "ok"))
         install_thread(_Sync)
         self.addCleanup(setattr, W.harness, "start_vm_fast", old[0])
         self.addCleanup(restore_thread, old[1])
         win._fast_start_clicked()
-        self.assertEqual(calls, ["x6pro"])
+        self.assertEqual(calls, [("x6pro", False)])
 
     def test_fast_save_requires_stopped_vm(self):
         win = self._window()

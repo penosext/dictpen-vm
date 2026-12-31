@@ -472,10 +472,9 @@ class TerminalView(QWidget):
         if region is None:
             region = QRegion(0, 0, device.width(), device.height())
         rect = region.boundingRect() if not region.isEmpty() else device.rect()
+        # 合并的刷新区可能有空隙。清背景和绘制字符都要遵守同一块裁剪区。
+        p.setClipRegion(region, Qt.IntersectClip)
         p.fillRect(rect, self._bg())
-        clip = p.clipRegion()
-        p.setClipRegion(clip.intersected(region) if not clip.isEmpty()
-                        else region)
         p.setFont(self._font)
         ch = self._cell_h
         rows = self._visible_rows()
@@ -584,7 +583,7 @@ class TerminalView(QWidget):
         if bg is not None:
             p.fillRect(rect, bg)
         p.save()
-        p.setClipRect(rect)
+        p.setClipRect(rect, Qt.IntersectClip)
         p.setFont(self._font_for(cell.bold, cell.underline))
         p.setPen(fg if fg is not None else self._fg())
         p.drawText(QPointF(x * cw, y * ch + self._ascent), cell.text)
@@ -641,21 +640,21 @@ class TerminalView(QWidget):
         frame = self._frame
         max_cols = frame.cols if frame is not None else cell[0] + 1
         x, y = cell
-        p.save()
         for ch in self._preedit:
             w = max(1, int(wcwidth(ch) or 1))
             if x + w > max_cols:
                 break                       # 超出本行右边界：裁到行尾
             rect = QRectF(x * self._cell_w, y * self._cell_h,
                           w * self._cell_w, self._cell_h)
+            p.save()
             p.fillRect(rect, self._bg())    # 先盖掉右侧原有文字
-            p.setClipRect(rect)
+            p.setClipRect(rect, Qt.IntersectClip)
             p.setFont(self._underline)
             p.setPen(self._fg())
             p.drawText(QPointF(x * self._cell_w,
                                y * self._cell_h + self._ascent), ch)
+            p.restore()
             x += w
-        p.restore()
 
     def _preedit_cells(self, text: str) -> int:
         return sum(max(1, int(wcwidth(ch) or 1)) for ch in text)

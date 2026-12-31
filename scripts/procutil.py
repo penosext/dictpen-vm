@@ -1,11 +1,12 @@
 """T3.3：进程与端口属主工具（不依赖 vmgui，供 dpctl 与 harness 共用）。
 
-只看监听表（Windows `netstat -ano -p tcp` / Linux `ss -ltnp` 或 /proc），
+只看监听表（Windows IP Helper 或 netstat，Linux ss 或 /proc），
 不连接任何端口，也不结束任何进程。
 """
 from __future__ import annotations
 
 import csv
+from functools import lru_cache
 import json
 import locale
 import logging
@@ -45,6 +46,10 @@ def _decode_text(raw: bytes) -> str:
     if not raw:
         return ""
     encs = ["utf-8"]
+    # 隐藏窗口运行 netstat / tasklist 时可能使用系统 OEM 代码页。
+    # Python 的 -X utf8 会让 getpreferredencoding 也报告 UTF-8。
+    if os.name == "nt":
+        encs.append("oem")
     try:
         encs.append(locale.getpreferredencoding(False) or "")
     except Exception:
@@ -256,9 +261,7 @@ def _win_full_image_path(pid: int) -> Optional[str]:
 
 
 def _win_process_path(pid: int) -> Optional[str]:
-    image = _win_tasklist_image(pid)
-    full = _win_full_image_path(pid)
-    return full or image
+    return _win_full_image_path(pid) or _win_tasklist_image(pid)
 
 
 def _linux_process_path(pid: int) -> Optional[str]:
@@ -394,8 +397,74 @@ def _linux_listeners(wanted):
     return out
 
 
+def _windows_table(table, ipv6, by_port):
+    """Decode one complete MIB_TCP[6]TABLE_OWNER_PID from Windows IP Helper."""
+    import socket
+    import struct
+    # DWORD count, then fixed-size rows. The port is a network-order USHORT
+    # inside a DWORD. IPv6 also stores scope IDs and puts dwState near the end.
+    row = struct.Struct("<20xI24xII" if ipv6 else "<I4xI8xI")
+    count, = struct.unpack_from("<I", table)
+    if count > (len(table) - 4) // row.size:
+        raise ValueError("short TCP listener table")
+    for i in range(count):
+        fields = row.unpack_from(table, 4 + i * row.size)
+        if ipv6:
+            raw, state, pid = fields
+        else:
+            state, raw, pid = fields
+        if state != 2:  # MIB_TCP_STATE_LISTEN
+            raise ValueError("unexpected TCP state")
+        port = socket.ntohs(raw & 0xffff)
+        if port in by_port:
+            if not pid:
+                raise ValueError("unknown listener owner")
+            by_port[port].add(pid)
+
+
+@lru_cache(maxsize=1)
+def _tcp_table_reader():
+    """Keep the Windows API binding. Never cache the listener rows."""
+    import ctypes as ct
+    fn = ct.WinDLL("iphlpapi.dll", winmode=0x800).GetExtendedTcpTable
+    word = ct.c_uint32
+    fn.argtypes = (ct.c_void_p, ct.POINTER(word), ct.c_int, word, ct.c_int, word)
+    fn.restype = word
+    return fn
+
+
+def _win_listener_pids(wanted):
+    """Read fresh IPv4 and IPv6 listener snapshots. None asks for the netstat fallback."""
+    import ctypes as ct
+    import socket
+    import struct
+    result = {port: set() for port in wanted}
+    try:
+        fn = _tcp_table_reader()
+        word = ct.c_uint32
+        for af in (socket.AF_INET, socket.AF_INET6):
+            size = word(16 * 1024)
+            for _ in range(3):
+                if not 4 <= size.value <= 16 * 1024**2:
+                    return None
+                buf = ct.create_string_buffer(size.value)
+                # TCP_TABLE_OWNER_PID_LISTENER = 3. Retry if a listener appeared.
+                rc = fn(buf, ct.byref(size), False, af, 3, 0)
+                if rc == 122:  # ERROR_INSUFFICIENT_BUFFER
+                    continue
+                if rc or size.value > len(buf):
+                    return None
+                _windows_table(buf[:size.value], af == socket.AF_INET6, result)
+                break
+            else:
+                return None
+    except (AttributeError, OSError, ValueError, struct.error):
+        return None
+    return result
+
+
 def listeners(ports):
-    """一次取监听快照：只跑一次 netstat/ss（或读一次 /proc），按端口过滤。
+    """一次查询多个端口。按需回退到一次 netstat/ss 或 /proc。
 
     返回 {port: [PortOwner, ...]}；无法判断返回 None。
     """
@@ -408,6 +477,10 @@ def listeners(ports):
     if not wanted:
         return {}
     if os.name == "nt":
+        native = _win_listener_pids(wanted)
+        if native is not None:
+            return {port: _owners_from_pids(sorted(pids), _win_process_path)
+                    for port, pids in native.items()}
         try:
             p = subprocess.run(["netstat", "-ano", "-p", "tcp"],
                                capture_output=True, timeout=10)
@@ -430,7 +503,7 @@ def port_owner(port: int):
     """返回监听该端口的属主列表。
 
     [] = 无监听者；None = 无法判断；列表 = 属主（pid, 程序路径或 None）。
-    只读监听表（Windows netstat / Linux ss 或 /proc），不连接任何端口。
+    只读监听表，不连接任何端口。
     """
     try:
         port = int(port)

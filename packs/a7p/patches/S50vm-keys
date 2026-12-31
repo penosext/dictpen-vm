@@ -1,9 +1,11 @@
 #!/bin/sh
-# Runs after S01systeminit started the first app (which initializes the display
-# with the QEMU model). Then set the vendor model + start the key helper and
-# restart the app so its HAL key modules read the model. Doing this before the
-# first app makes x5/a6/a7 render black.
+# runDictPen 优先在首份应用启动前初始化按键，失败时才执行原有的延迟初始化。
 [ "$1" = start ] || exit 0
+# 只有本次挂载的 devtmpfs 上已经存在按键设备且辅助进程仍在，才省去二次启动。
+if [ -p /tmp/fake-keys.fifo ] && [ -c /dev/input/by-path/gpio-keys ] &&
+   ps | grep -q '[v]m-keys.pl'; then
+    exit 0
+fi
 LOG=/userdata/applog
 i=0
 while ! ps | grep -q '[m]iniapp' && [ $i -lt 90 ]; do
@@ -17,5 +19,6 @@ for p in $(ps | awk '/[r]unDictPen/ {print $1}'); do kill -9 $p 2>/dev/null; don
 killall -9 miniapp 2>/dev/null
 sleep 1
 cd /oem/YoudaoDictPen/output
+echo "vm-keys: starting final miniapp" >/dev/kmsg
 LD_LIBRARY_PATH=/oem/YoudaoDictPen/output/libs:/etc/miniapp/jsapis:/etc/miniapp/messageknife setsid /usr/bin/miniapp >/userdata/applog/vm-miniapp.log 2>&1 < /dev/null &
 echo "vm-keys: delayed apply + app restart done" >>$LOG/vm-keys.log

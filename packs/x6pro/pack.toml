@@ -23,6 +23,8 @@ cards = 2                           # 实测：只有 card0 时 SoundPlayer 报
                                     # “Invalid value for card”，补 card1 后随身听能出声
 
 [adapt]
+# 快速快照只在首页稳定后保存。高度不含上下留边，分隔线坐标相对虚拟屏幕。
+snapshot_home = { height = 266, cuts = [351, 694] }
 battery = true
 license = true
 ap = true
@@ -30,9 +32,37 @@ touchbridge = "patches/touchbridge.pl"
 cfg_overlay = "patches/cfg.json.overrides"
 hooks = ["patches/prepare.sh"]
 # Q99：preload shim + miniapp wrapper 要进 initrd，prepare.sh 才拿得到 /patches/*
-extra = ["patches/libvmstorage.so", "patches/miniapp-wrapper.sh"]
+# prepare.sh 在首次安装时把归档放进 userdata，S00replace 无需再复制一份。
+extra = ["patches/libvmstorage.so", "patches/miniapp-wrapper.sh", "weston.tar"]
 
 [adapt.replace]
+"patches/get_pcba_version" = "/usr/bin/get_pcba_version"
+"patches/S50vm-ui" = "/etc/init.d/S50vm-ui"
+"patches/S45vm-wifi" = "/etc/init.d/S45vm-wifi"
+"patches/fake-keys.pl" = "/usr/bin/fake-keys.pl"
+"patches/99-axs-ts.rules" = "/etc/udev/rules.d/99-axs-ts.rules"
+"patches/weston.ini" = "/etc/xdg/weston/weston.ini"
+"patches/libyocr.so" = "/oem/YoudaoDictPen/output/libs/libyocr.so"
+"patches/libYoudaoStitch.so" = "/oem/YoudaoDictPen/output/libs/libYoudaoStitch.so"
+
+# 整机启动可并行校验四段 SHA-256。节名对应下方 [checks] 的整文件 MD5。
+[boot_checks."db313878a4a151e140d9be7cca287e5d"]
+bytes = 2684354560
+sha256 = [
+  "60e556a31197abdbcc3ddb389e72a5a7588c68095f7de95e4113395e86e965dc",
+  "093b9602dea668738a0934d32540df9ddc357623b38844fb85a024a38bbbccbd",
+  "a90d10d511879b2778703264586a10b79982a6dee5f62c65c35a0c310578a260",
+  "16b6bf3e6301c066711cc8fdf5c929d79e249f59375f62e7db8fbae00d7e27a0",
+]
+
+[checks]
+"images/boot_a.img" = "5a1129a5bd70cf3099b793e512aabb57"
+"images/system_a.img" = "db313878a4a151e140d9be7cca287e5d"
+
+[state]
+# 首次安装预置应用和桌面需额外空间。已有状态盘沿用原容量。
+size_mb = 1024
+
 [bwrap]
 entry = "/usr/bin/miniapp"
 arch = "aarch64"

@@ -26,10 +26,11 @@ for s in S45vm-wifi S55vm-ui; do
 done
 
 # 合成器载荷：guest 侧第一次启动时解开（/userdata 在状态盘上，跨启动保留）
-if [ -f /patches/weston.tar ]; then
+# The desktop only unpacks a tarball when its executable is missing.
+if [ ! -x "$TARGET/userdata/debweston/usr/bin/weston" ] && [ -f /patches/weston.tar ]; then
     cp -f /patches/weston.tar "$TARGET/userdata/weston.tar"
 fi
-if [ -f /patches/weston9.tar ]; then
+if [ ! -x "$TARGET/userdata/debweston9/usr/bin/weston" ] && [ -f /patches/weston9.tar ]; then
     cp -f /patches/weston9.tar "$TARGET/userdata/weston9.tar"
 fi
 # 触控桥：静态 aarch64 二进制（patches/touchbridge.c 交叉编译），

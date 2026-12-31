@@ -57,7 +57,7 @@ class Cv18xxLinuxRuntime(Runtime):
         ]
             + self.drive_args(pack, ctx.state_img)
             # bochs-display：guest 写显存即上屏（理由见 rv1106 runtime 的注释）
-            + self.display_args(pack))
+            + self.display_args(pack, ctx))
 
 
 class Cv18xxLinuxErofsRuntime(Cv18xxLinuxRuntime):

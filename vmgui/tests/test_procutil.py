@@ -35,6 +35,12 @@ LISTEN 0      128    127.0.0.1:4446    0.0.0.0:*         users:(("qemu",pid=8888
 
 
 class TestListenersSnapshot(unittest.TestCase):
+    def setUp(self):
+        # Exercise the command-line fallback independently of local Windows APIs.
+        native = mock.patch.object(procutil, "_win_listener_pids", return_value=None)
+        native.start()
+        self.addCleanup(native.stop)
+
     def test_listeners_single_netstat_call_for_multiple_ports(self):
         calls = []
 

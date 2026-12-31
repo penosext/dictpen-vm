@@ -5,8 +5,7 @@
 * 读操作**进程内调用**（`pack_report` / `panel_size` / `vm_running` / `qmp_owner` /
   `port_open` / `push_file`），避免再起进程；写操作（`up` / `down`）起子进程跑
   **原样的** `dpctl` 命令行，参数以 argv 列表传递（不用 shell）。
-* `up` **必须 `--display none`**（决策 #24）：控制台自己就是 4446 的客户端，
-  再拉一个 vmgui 会撞 QEMU 的单客户端禁令（决策 #14）。
+* 控制台独占 QMP。默认用 `--display none`，可选 `--display vnc` 单独接收画面。
 * 控制台把自己 pid 写进 `vm/console.pid`，`dpctl down` 认这个文件（决策 #24 / Q15 ④）。
 """
 from __future__ import annotations
@@ -250,9 +249,7 @@ def ports() -> dict:
 # `_win_tasklist_image` / `_win_full_image_path` 后调用 `harness._win_process_path`。
 # --------------------------------------------------------------------------- #
 def _win_process_path(pid: int) -> Optional[str]:
-    image = _win_tasklist_image(pid)
-    full = _win_full_image_path(pid)
-    return full or image
+    return _win_full_image_path(pid) or _win_tasklist_image(pid)
 
 
 def own_qemu_pid() -> Optional[int]:
@@ -271,16 +268,17 @@ def foreign_qemus() -> list:
         return []
 
 
-def preflight_ports() -> tuple:
-    """控制台启动时**将要绑定**的端口（T3.4 B4：与 dpctl 同一来源）。
-
-    控制台启动固定 `up --display none`（决策 #24），所以这份清单里没有 VNC 4448 ——
-    以前静态查七个端口，4448 被别的工具占着就会白拦一次启动。
-    """
-    return DPCTL.project_ports_for(types.SimpleNamespace(display="none"))
+def _display(vnc: bool) -> str:
+    """两种模式都由控制台独占 QMP，只有显式选择 VNC 时才开本地画面端口。"""
+    return "vnc" if vnc else "none"
 
 
-def preflight_start() -> tuple[bool, str]:
+def preflight_ports(vnc: bool = False) -> tuple:
+    """与 dpctl 的启动参数共用同一份端口清单。"""
+    return DPCTL.project_ports_for(types.SimpleNamespace(display=_display(vnc)))
+
+
+def preflight_start(vnc: bool = False) -> tuple[bool, str]:
     """启动前端口预检（一次 listeners 快照，只看监听表，不结束任何进程）。
 
     * 任一端口被非本项目 QEMU 占用 → 拦截，提示端口/pid/程序名与下一步；
@@ -288,7 +286,7 @@ def preflight_start() -> tuple[bool, str]:
     * 无监听者 → 放行；
     * listeners 返回 None（无法判断）→ 逐端口警告并放行。
     """
-    ports = preflight_ports()
+    ports = preflight_ports(vnc)
     own = own_qemu_pid()
     snap = listeners([port for _label, port in ports])
     if snap is None:
@@ -743,12 +741,14 @@ def set_scan_enabled(on: bool) -> None:
 
 
 def start_vm(pack: Optional[str], fresh: bool = False,
-             rescue: bool = False, scan: Optional[bool] = None) -> tuple[int, str]:
-    """起 VM。**必须 `--display none`** —— 控制台自己占 QMP（决策 #24）。"""
-    ok, note = preflight_start()
+             rescue: bool = False, scan: Optional[bool] = None,
+             *, vnc: bool = False) -> tuple[int, str]:
+    """在控制台内启动整机，救援模式只使用串口。"""
+    vnc = vnc and not rescue
+    ok, note = preflight_start(vnc)
     if not ok:
         return 1, note
-    args = ["up", "--display", "none"]
+    args = ["up", "--display", _display(vnc)]
     if pack:
         args += ["--pack", pack]
     if fresh:
@@ -770,23 +770,23 @@ def fast_status(pack: Optional[str]) -> dict:
         return {"ready": False}
 
 
-def start_vm_fast(pack: Optional[str]) -> tuple[int, str]:
+def start_vm_fast(pack: Optional[str], *, vnc: bool = False) -> tuple[int, str]:
     """从首页快照恢复。快照盘是独立的 qcow2，里面没有音频；也不预加载扫描翻译。"""
-    ok, note = preflight_start()
+    ok, note = preflight_start(vnc)
     if not ok:
         return 1, note
-    args = ["up", "--display", "none", "--fast", "--no-scan"]
+    args = ["up", "--display", _display(vnc), "--fast", "--no-scan"]
     if pack:
         args += ["--pack", pack]
     return run_dpctl(args, timeout=180)
 
 
 def save_fast(pack: Optional[str]) -> tuple[int, str]:
-    """先关机，再把冷启动状态盘复制成快照盘并 savevm（约 1.5 分钟）。"""
+    """复制关机状态盘并保存可用的首页，给转换、启动和写入分别留出时间。"""
     args = ["fast", "save", "--force"]
     if pack:
         args += ["--pack", pack]
-    return run_dpctl(args, timeout=900)
+    return run_dpctl(args, timeout=1980)
 
 
 def stop_vm(force: bool = False) -> tuple[int, str]:
@@ -853,25 +853,26 @@ def backup_state_image(pack: Optional[str]) -> tuple[bool, str, str]:
     return dst, T.status_backup_done(os.path.basename(dst), format_size(size)), ""
 
 
-def start_vm_fresh(pack: Optional[str], skip_backup: bool = False) -> tuple[int, str]:
+def start_vm_fresh(pack: Optional[str], skip_backup: bool = False,
+                   *, vnc: bool = False) -> tuple[int, str]:
     """重建状态盘并起机：默认先留档；备份失败即中止。"""
     note = ""
     if not skip_backup:
         ok, note, reason = backup_state_image(pack)
         if not ok:
             return 1, reason
-    rc, out = start_vm(pack, fresh=True)
+    rc, out = start_vm(pack, fresh=True, vnc=vnc)
     return rc, ((note + "\n") if note else "") + out
 
 
-def restart_vm(pack: Optional[str]) -> list:
+def restart_vm(pack: Optional[str], *, vnc: bool = False) -> list:
     """重启 = **看得见两步**（决策 #71）：先按一次「关机」，再按同包「启动」。
 
     为什么不是一条命令中间不暴露：`33~185 s` 的起机期正是状态栏最有信息量的一段
     （判据/警告/触摸灯都在那段时间变化），藏起来等于把最有用的读数抹掉。
     """
     steps = [(T.STATUS_ACTION_STOP_LOG, ["down"])]
-    up = ["up", "--display", "none"]
+    up = ["up", "--display", _display(vnc)]
     if pack:
         up += ["--pack", pack]
     if not scan_enabled():
@@ -880,7 +881,7 @@ def restart_vm(pack: Optional[str]) -> list:
     done = []
     for label, argv in steps:
         if argv and argv[0] == "up":
-            ok, note = preflight_start()
+            ok, note = preflight_start(vnc)
             if not ok:
                 done.append((label, 1, note))
                 break

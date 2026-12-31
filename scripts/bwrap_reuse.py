@@ -69,19 +69,23 @@ def submit(record, pack, amr):
     session = json.loads(record.read_text(encoding="utf8"))
     if session["pack"] != pack:
         raise ValueError(f"当前可复用会话的机型为 {session['pack']}")
-    key = session["key"]
-    conn = http.client.HTTPConnection("127.0.0.1", session["port"], timeout=360)
+    with amr.open("rb") as source:
+        return submit_to_session(session["port"], session["key"], source)
+
+
+def submit_to_session(port, key, source):
+    """Use only the session the caller opened, even if another one starts later."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=360)
     try:
         challenge = secrets.token_hex(16)
         conn.request("GET", "/session/" + challenge)
         response = conn.getresponse()
         if response.status != 200 or not hmac.compare_digest(response.read(128), signature(key, challenge).encode()):
             raise RuntimeError("无法确认 bwrap 会话身份")
-        with amr.open("rb") as source:
-            conn.request("POST", "/amr", body=source, headers={
-                "Authorization": key, "Content-Length": str(os.fstat(source.fileno()).st_size)})
-            response = conn.getresponse()
-            message = response.read(8192).decode(errors="replace")
+        conn.request("POST", "/amr", body=source, headers={
+            "Authorization": key, "Content-Length": str(os.fstat(source.fileno()).st_size)})
+        response = conn.getresponse()
+        message = response.read(8192).decode(errors="replace")
         if response.status != 200:
             raise RuntimeError(f"热启动失败：{message}")
         return message

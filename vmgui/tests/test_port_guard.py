@@ -119,6 +119,12 @@ class TestParseProcNetTcp(unittest.TestCase):
 
 
 class TestPortOwner(unittest.TestCase):
+    def setUp(self):
+        # Exercise the command-line fallback independently of local Windows APIs.
+        native = mock.patch.object(harness.procutil, "_win_listener_pids", return_value=None)
+        native.start()
+        self.addCleanup(native.stop)
+
     def test_windows_port_owner_parses_netstat_and_tasklist(self):
         def fake_run(argv, **kw):
             if argv[0] == "netstat":
@@ -251,8 +257,8 @@ class TestPreflightStart(unittest.TestCase):
         self.assertEqual(rc, 1)
         run.assert_not_called()
 
-    def test_preflight_ports_exclude_vnc_4448(self):
-        """T3.4 B：控制台固定 --display none，不该因为 4448 被占而拦启动。"""
+    def test_preflight_ports_exclude_vnc_by_default(self):
+        """T3.4 B：控制台默认 --display none，不该因为 10348 被占而拦启动。"""
         self.assertNotIn(harness.DPCTL.VNC_PORT,
                          [p for _label, p in harness.preflight_ports()])
         mapping = {harness.DPCTL.VNC_PORT: [
@@ -264,6 +270,32 @@ class TestPreflightStart(unittest.TestCase):
             rc, out = harness.start_vm("p5", scan=False)
         self.assertEqual(rc, 0)
         run.assert_called_once()
+
+    def test_vnc_preflight_and_launch_use_the_same_port(self):
+        port = harness.DPCTL.VNC_PORT
+        self.assertEqual(port, 5900 + harness.DPCTL.VNC_DISPLAY)
+        self.assertIn(("VNC", port), harness.preflight_ports(vnc=True))
+        with self._ports({port: [harness.PortOwner(9999, "other.exe")]}), \
+                mock.patch.object(harness, "own_qemu_pid", return_value=None), \
+                mock.patch.object(harness, "run_dpctl") as run:
+            rc, note = harness.start_vm("p5", vnc=True)
+            self.assertNotEqual(rc, 0)
+            self.assertIn(str(port), note)
+            run.assert_not_called()
+
+    def test_console_vnc_mode_is_preserved_when_relaunching(self):
+        with self._ports({}), mock.patch.object(harness, "own_qemu_pid", return_value=None), \
+                mock.patch.object(harness, "scan_enabled", return_value=True), \
+                mock.patch.object(harness, "run_dpctl", return_value=(0, "OK")) as run:
+            harness.start_vm("p5", vnc=True)
+            harness.start_vm_fast("p5", vnc=True)
+            harness.restart_vm("p5", vnc=True)
+            harness.start_vm_fresh("p5", skip_backup=True, vnc=True)
+            harness.start_vm("p5", vnc=True, rescue=True)
+            harness.start_vm("p5")
+        up = [call.args[0] for call in run.call_args_list if call.args[0][0] == "up"]
+        self.assertEqual([args[args.index("--display") + 1] for args in up],
+                         ["vnc"] * 4 + ["none", "none"])
 
     def test_restart_preflights_before_up_step(self):
         calls = []

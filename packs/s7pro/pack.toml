@@ -48,6 +48,11 @@ cards = 3
 volume_card = 2
 
 [adapt]
+# 快速快照只在首页稳定后保存。高度不含上下留边，分隔线坐标相对虚拟屏幕。
+snapshot_home = { height = 240, cuts = [322, 555, 788] }
+single_slot = true
+fast_swap   = true
+swap_mib    = 512
 battery     = true                  # hal-battery 读 /sys/class/power_supply（框架假电量）
 license     = true                  # 开机写开发凭证
 ap          = true                  # 2026-10-18 翻开（原 false"热点先不开"）：不开则「配置网络」永远搜不到 AP。代价见本包 README §11
@@ -83,6 +88,16 @@ extra       = ["patches/perl-tree",         # fixup 素材：Debian armhf perl�
 # 其余 0，构造器中和），DT_NEEDED / 运行期 dlopen / 深层符号全部自然解析。
 "patches/libyocr.so"          = "/oem/YoudaoDictPen/output/libs/libyocr.so"
 "patches/libYoudaoStitch.so"  = "/oem/YoudaoDictPen/output/libs/libYoudaoStitch.so"
+
+# 整机启动可并行校验四段 SHA-256。节名对应下方 [checks] 的整文件 MD5。
+[boot_checks."234e5d5f6a0be3bd36f8b75f44f9419a"]
+bytes = 1610612736
+sha256 = [
+  "db978159ae391bc0103feacf8f7dea8b291529cf981ffaabfbc484f2654acfa0",
+  "b860b8ad9cd74ff30cc7bef309e966bb9e9382d13c5ea11720ff7208b9af666d",
+  "5b6c39554be763697c13cb3317ba38d41274375afdeaf6ad5324323eecf4b757",
+  "3201548f7070f0ae5adf2c869b15df99b5f85ca51feda443c1597c130976619a",
+]
 
 [checks]
 "images/S7-1-pro-ro-system.img" = { md5 = "234e5d5f6a0be3bd36f8b75f44f9419a" }

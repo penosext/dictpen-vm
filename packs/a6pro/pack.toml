@@ -24,8 +24,8 @@ xres     = 560
 yres     = 170
 rotation = 0
 bpp      = 32
-# RV1106 falcon 在这台上按 RGBA 写、bochs 按 BGRA 扫（实测红蓝颠倒）；
-# 由 vmgui/dpctl 在宿主呈现时交换 R/B，客机帧不动。
+# RV1106 的 falcon 输出 RGBA，bochs 扫描 BGRA。宿主按通道顺序解读一次。
+# 与其他机型一样，正确的首页主题为蓝色。旧版曾错显为红棕色。
 swap_rb  = true
 
 [audio]
@@ -34,13 +34,19 @@ swap_rb  = true
 cards = 3
 
 [adapt]                             # 平台适配：声明了才生效
+# 快速快照只在首页稳定后保存。高度不含上下留边，分隔线坐标相对虚拟屏幕。
+snapshot_home = { height = 170, cuts = [189, 375] }
+single_slot = "launcher"
+fast_swap   = true
 logo        = "patches/logo.fb.gz"            # 开机 logo（写 /dev/fb0）
 touchbridge = "patches/touchbridge.pl"        # 鼠标 -> 触摸桥（uinput）
 cfg_overlay = "patches/cfg.json.overrides"    # 只覆盖列出的 cfg.json 键
 battery     = true                            # 伪造健康电量（VM 没有 PMIC）
 license     = true                            # 开机写开发凭证，跳过激活页
-ap          = true                            # wlan1 上起虚拟热点 Youdao-VM
-hooks       = ["patches/fixup.sh", "patches/vm-keys.sh"]  # 存储 shim + 实体键三件套
+ap          = true
+# 自动联网时部分固件会反复重启。热点仍可手动选择，--ap 恢复原先的自动连接。
+ap_autoconnect = false
+hooks       = ["patches/fixup.sh", "../_shared/portrait.sh", "patches/vm-keys.sh"]
 extra       = ["patches/vm-keys.pl", "patches/vm-keys-apply", "patches/vm-keys.env", "patches/S50vm-keys"]
 
 [adapt.replace]                     # 开机把包里的文件覆盖到 guest 根的指定位置
@@ -57,10 +63,22 @@ extra       = ["patches/vm-keys.pl", "patches/vm-keys-apply", "patches/vm-keys.e
 [client]                            # 交给 vmgui 的机型 profile（vmgui/profiles/<名>.toml）
 profile = "pear-a6pro"
 
+# 整机启动可并行校验四段 SHA-256。节名对应下方 [checks] 的整文件 MD5。
+[boot_checks."0dfe781b76955f5dfe3d8aedde585c36"]
+bytes = 1342177280
+sha256 = [
+  "f93045b53591053e4d8270c03170243b99b17129a4e9be08b3af4a23e4b0b7c6",
+  "9704c898b855b9af84a7618ca07b37d1dffd331f8ccca845ca8a00619b4e072c",
+  "9942003e84c1648820149cb7b82869eb1e6515ddd04951bd2c69f9273b09c053",
+  "9942003e84c1648820149cb7b82869eb1e6515ddd04951bd2c69f9273b09c053",
+]
+
 [checks]                            # 可选：启动前校验（MD5 取自上游 release）
 "images/a6-2-pro-ro-rootfs.img" = { md5 = "0dfe781b76955f5dfe3d8aedde585c36" }
 "images/a6-2-pro-ro-boot_b.img" = { md5 = "6cfa8d8ac37a057999b69a2c5098e201" }
 [bwrap]
+# 开发会话等首页图标完成初始化后再通知固件进入二阶段。
+dev_phase2_ready_log = "homeModeIconShow="
 amr_phase2_event = "after_first_stage"
 amr_preload = ["libstdc++.so.6"]
 amr_battery = true

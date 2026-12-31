@@ -16,8 +16,8 @@ xres     = 640
 yres     = 172
 rotation = 270
 bpp      = 32
-# RV1106 falcon 在这台上按 RGBA 写、bochs 按 BGRA 扫（实测红蓝颠倒）；
-# 由 vmgui/dpctl 在宿主呈现时交换 R/B，客机帧不动。
+# RV1106 的 falcon 输出 RGBA，bochs 扫描 BGRA。宿主按通道顺序解读一次。
+# 与其他机型一样，正确的首页主题为蓝色。旧版曾错显为红棕色。
 swap_rb  = true
 
 [audio]
@@ -26,12 +26,15 @@ swap_rb  = true
 cards = 3
 
 [adapt]                                        # a6pro 同族的经验适配
+snapshot_home = "tiles"                        # 等按键初始化、应用重启和桌面绘制完成再保存快照
+single_slot = true                             # 单系统镜像，跳过实体 A/B 槽检查
+fast_swap   = true                             # 优先复用或预分配交换文件，失败后再写入
 touchbridge = "patches/touchbridge.pl"         # 鼠标 -> 触摸桥（uinput，axs_ts）
 cfg_overlay = "patches/cfg.json.overrides"     # direction=0 + bpp=32 + tp
 battery     = true                             # 伪造健康电量（VM 没有 PMIC）
 license     = true                             # 开机写开发凭证（框架自带脚本）
 ap          = true                             # wlan1 虚拟热点
-hooks       = ["patches/vm-keys.sh"]           # 实体键三件套（Model bind + uinput helper）
+hooks       = ["../_shared/portrait.sh", "patches/vm-keys.sh"]
 extra       = ["patches/vm-keys.pl", "patches/vm-keys-apply", "patches/vm-keys.env", "patches/S50vm-keys"]
 
 [adapt.replace]                                # 覆盖 guest 文件
@@ -44,6 +47,16 @@ extra       = ["patches/vm-keys.pl", "patches/vm-keys-apply", "patches/vm-keys.e
 # --patch hal。固件版本一变必须重新生成。
 "patches/libydhal_devices.so" = "/usr/lib/libydhal_devices.so"
 
+# 整机启动可并行校验四段 SHA-256。节名对应下方 [checks] 的整文件 MD5。
+[boot_checks."0d93a0d6d6b06111e0f03c4818a46762"]
+bytes = 1342177280
+sha256 = [
+  "51eceb1cd8fa9c93c634483d34d1e8a41cfad2411f4821ef5d57701ce0b3e6b7",
+  "41983bfe7df471ebd40c914af8a1ebf71c4d2d17a42e97c1012836e3b852dfda",
+  "efaa0763cb0a3cf4e686f80a18ed304aad106c3df8d0c1cc75a534d820c04662",
+  "3b6c64f4e6b65c3d991637239224bceb80c1f4ccb5f44421a8015922be5cbdf3",
+]
+
 [checks]
 "images/a7-1-pro-ro-rootfs_b.img" = { md5 = "0d93a0d6d6b06111e0f03c4818a46762" }
 "images/a7-1-pro-ro-boot_b.img"   = { md5 = "bed7f5701a07188b32b852bc36c0bd4f" }
@@ -52,7 +65,7 @@ extra       = ["patches/vm-keys.pl", "patches/vm-keys-apply", "patches/vm-keys.e
 # 只读（overlayfs: failed to create directory /state/work/work (errno: 28)），
 # /mnt 上所有写入——装 S00 钩子、写 cfg.json、放补丁——全部报 Read-only file system，
 # 笔的 UI 起不来。实测 a7pro 的 /userdata 约 190 MiB，另外 vendor 会写
-# userdisk/swap/swap.file 257 MiB（VM 有 2G 内存用不到，/init 会清掉）和一份重复的
+# userdisk/swap/swap.file 256 MiB（/init 默认复用，空间不足时回收）和一份
 # userdisk/secondary 85 MiB。给 1 GiB，留一倍余量。
 [state]
 size_mb = 1024

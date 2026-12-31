@@ -47,6 +47,7 @@ also works over plain SSH.  Host tools follow the same rule: `DICTPEN_QEMU` /
 """
 import argparse
 import base64
+from contextlib import nullcontext
 import json
 import logging
 import os
@@ -65,6 +66,31 @@ import zlib
 from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VM = os.path.join(ROOT, "vm")
+PID_FILE = os.path.join(VM, "qemu.pid")
+MONITOR_PORT = 4445
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+
+def cmd_standby(args):
+    """整机原地待机，保留当前内存、状态盘和设备连接。"""
+    import vm_standby
+    try:
+        pid = vm_standby.control(PID_FILE, MONITOR_PORT, resume=args.resume)
+    except OSError as exc:
+        print(f"dpctl: {exc}", file=sys.stderr)
+        return 1
+    if args.resume:
+        print(f"已确认客机在运行（pid {pid}）。")
+    else:
+        print(f"已待机（pid {pid}），仍占用内存和端口。用 dpctl resume 唤醒，退出 QEMU 会丢失会话。")
+    return 0
+
+
+# Only the two argument-free CLI forms can skip pack, device and parser setup.
+# Library calls and any flags (including --help) keep the normal dispatch.
+if __name__ == "__main__" and len(sys.argv) == 2 and sys.argv[1] in ("standby", "resume"):
+    sys.exit(cmd_standby(argparse.Namespace(resume=sys.argv[1] == "resume")))
 
 
 def _find_exe(env_name, bundled=(), names=()):
@@ -93,7 +119,6 @@ QEMU = _find_exe("DICTPEN_QEMU",
                  ["qemu-system-aarch64"])
 QEMU_IMG = _find_exe("DICTPEN_QEMU_IMG",
                      ["tools/msys2/ucrt64/bin/qemu-img.exe"], ["qemu-img"])
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import batterylib                                # noqa: E402  电池 sysfs 的纯逻辑
 import packlib                                   # noqa: E402  固件包（packs/）
 import procutil                                  # noqa: E402  端口属主 / 进程创建时间 / pid 旁路
@@ -123,23 +148,19 @@ if os.name != "nt":
         except OSError:
             pass
 
-VM = os.path.join(ROOT, "vm")
-PID_FILE = os.path.join(VM, "qemu.pid")
 QEMU_LOG = os.path.join(VM, "qemu.log")
 SERIAL_LOG = os.path.join(VM, "serial.log")
 CURRENT_PACK_FILE = os.path.join(VM, "current-pack")   # 当前在跑的包名（截屏/点击用）
 
 SSH_PORT = 2222
 SERIAL_PORT = 4444
-MONITOR_PORT = 4445
 QMP_PORT = 4446
 ADB_HOST_PORT = 15037     # outside adb's emulator probe range (5554-5585)
 ADB_GUEST_PORT = 5555
 BT_PORT = 4447            # guest HCI link (hci_uart) <-> scripts/bt-hci-emu.py
-# VNC 推流口（决策 #72 / Q41）：只给"画面"用，QMP 4446 照旧独占给控制台。
-# 千问 `netstat` 实测 4448 空闲（4445/4446/4447 在听）。QEMU 11.1.1 支持 `-vnc`
-# 且**可带 `websocket=`**（本地 web (b) 那档的钱由此降一档）。
-VNC_PORT = 4448
+# -vnc host:d 接收显示编号。预检和状态页使用实际 TCP 端口。
+VNC_DISPLAY = 4448
+VNC_PORT = 5900 + VNC_DISPLAY
 BT_PID_FILE = os.path.join(VM, "bt-emu.pid")
 POINTER_PID_FILE = os.path.join(VM, "pointer.pid")
 VMGUI_PID_FILE = os.path.join(VM, "vmgui.pid")
@@ -372,10 +393,7 @@ def project_ports_for(args):
     * `-chardev socket … port=BT_PORT` / `-serial chardev:s1` → 蓝牙 4447
     * `-monitor tcp:…` → 监视器 4445
     * `-qmp tcp:…` → QMP 4446
-    * `-vnc 127.0.0.1:…` → VNC 4448 —— **只有 `--display vnc` 才追加**
-
-    所以 `--display none`（含 `--headless` / `--rescue` / 控制台）不查 4448：
-    别的工具占着 4448 不该拦启动，因为 QEMU 根本不会去绑它。
+    * 仅在实际启用本机 VNC 画面时检查相应监听端口。
     """
     ports = [("SSH", SSH_PORT), ("串口", SERIAL_PORT), ("监视器", MONITOR_PORT),
              ("QMP", QMP_PORT), ("蓝牙", BT_PORT), ("ADB", ADB_HOST_PORT)]
@@ -992,19 +1010,33 @@ def fast_meta_for(pack_name):
     return os.path.join(VM, f"fast-{pack_name}.json")
 
 
+def _display_rom(snapshot=None):
+    """保存和恢复时保持显卡 ROM 一致。旧快照和手工 -loadvm 沿用原配置。"""
+    if snapshot is not None:
+        return snapshot.get("display_rom", True)
+    return not sys.platform.startswith("linux")
+
+
 def fast_status(pack_name):
     """快照的轻量状态（控制台 5 s 一轮探针会读它，不能跑 qemu-img）。"""
     state = fast_state_for(pack_name)
     meta = fast_meta_for(pack_name)
     out = {"pack": pack_name, "ready": False, "state": state, "tag": FAST_TAG}
-    if not (os.path.exists(state) and os.path.exists(meta)):
+    if not (os.path.isfile(state) and os.path.isfile(meta)):
         return out
     try:
         with open(meta, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return out
+    if (not isinstance(data, dict) or data.get("pack") != pack_name
+            or data.get("tag") != FAST_TAG or not isinstance(data.get("memory"), str)
+            or type(data.get("smp")) is not int or data["smp"] < 1
+            or type(data.get("scan", False)) is not bool
+            or type(data.get("display_rom", True)) is not bool):
+        return out
     out.update(data)
+    out.setdefault("scan", False)  # 旧版建快照时固定关闭预加载。
     out["state"] = state
     out["ready"] = True
     return out
@@ -1053,12 +1085,18 @@ def _hmp_quit():
     except Exception:
         pass
 
-def save_fast_snapshot(pack_name, force=False):
+def save_fast_snapshot(pack_name, force=False, *, for_miniapp=False):
     """把当前**冷启动状态盘**复制成独立的 qcow2，启动到首页后 savevm。
 
     快照里没有 usb-audio（不可迁移），所以快跑那一路没有声音；冷启动保留声音。
-    存快照的这一趟固定 `--no-scan`：快照里不预加载「扫描翻译」，恢复后才能快。
+    预加载状态随快照保存。有些固件关闭预加载后只能打开空白查词页。
     """
+    if for_miniapp:
+        import fast_amr
+        try:
+            fast_amr.check_tools(sys.modules[__name__])
+        except ValueError as exc:
+            return 1, str(exc)
     if not QEMU_IMG:
         return 1, ("找不到 qemu-img。Linux 装 qemu-utils（Debian/Ubuntu）或 qemu-img；"
                    "也可用 DICTPEN_QEMU_IMG 指定。")
@@ -1071,39 +1109,138 @@ def save_fast_snapshot(pack_name, force=False):
     meta = fast_meta_for(pack_name)
     if os.path.exists(fast) and not force:
         return 1, f"{os.path.relpath(fast, ROOT)} 已存在；要覆盖请加 --force。"
-    tmp = fast + ".tmp"
-    for p in (tmp,):
-        try:
-            os.remove(p)
-        except OSError:
-            pass
+    # 在同一个卷上准备新盘，等 savevm 完成并关机核对后再替换旧快照。
+    # 启动失败或取消时保留上一份可用的快照和配套元数据。
+    work = Path(tempfile.mkdtemp(prefix="fast-save-", dir=VM))
+    try:
+        return _build_fast_snapshot(pack_name, raw, fast, meta, work, for_miniapp=for_miniapp)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        return 1, f"保存快照失败（{work.name}）：{exc}"
+    finally:
+        if (work.resolve().parent == Path(VM).resolve() and not vm_running()
+                and procutil.own_qemu_pid(work / "qemu.pid") is None
+                and not any(work.glob("*.previous"))):
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def _build_fast_snapshot(pack_name, raw, fast, meta, work, *, for_miniapp=False):
+    import fast_snapshot
+    from qemu_cpu import run_snapshot_helper
+
+    tmp = str(work / "state.qcow2")
     print(f"fast: 复制状态盘 -> {os.path.relpath(fast, ROOT)}（一次性，可能要几十秒）")
-    proc = subprocess.run([QEMU_IMG, "convert", "-O", "qcow2",
-                           "-o", "lazy_refcounts=on", raw, tmp],
-                          capture_output=True, timeout=900)
+    proc = run_snapshot_helper(
+        [QEMU_IMG, "convert", "-O", "qcow2", "-o", "lazy_refcounts=on", raw, tmp],
+        developer=for_miniapp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=900)
     if proc.returncode != 0:
         out = (proc.stdout + proc.stderr).decode("utf-8", "replace").strip()
         return 1, f"qemu-img convert 失败：{out or '没给原因'}"
-    os.replace(tmp, fast)
-
     pack = packlib.pick_pack(pack_name)
     runtime = runtimes.get(pack.runtime)
     mem, smp, _ms, _me = machine_plan(pack_name, runtime)
     env = dict(os.environ)
-    env["DICTPEN_STATE_IMG"] = fast
+    env["DICTPEN_STATE_IMG"] = tmp
     env["DICTPEN_STATE_FMT"] = "qcow2"
     env["DICTPEN_AUDIO"] = "none"
     env["DICTPEN_SNAPSHOT"] = "1"       # 额外可写镜像（如 x3s342 uresource）挂只读，savevm 才收
     env.pop("DICTPEN_LOADVM", None)
+    if for_miniapp:
+        env.setdefault("DICTPEN_QEMU_HIGH_QOS", "1")
+    env.pop("DICTPEN_SNAPSHOT_LOG", None)
+    scan = pack.adapt.get("snapshot_scan") is True
+    home = pack.adapt.get("snapshot_home")
+    layout = home if isinstance(home, dict) else None
+    visual = home == "tiles" or layout is not None
+    if visual:
+        env["DICTPEN_SNAPSHOT_LOG"] = str(work / "serial.log")
     log_path = os.path.join(VM, "fast-save.log")
     with open(log_path, "ab") as logf:
-        r = subprocess.run([sys.executable, "-X", "utf8", os.path.abspath(__file__),
-                            "up", "--pack", pack_name, "--display", "none",
-                            "--no-audio", "--no-scan"], cwd=ROOT, env=env,
-                           stdout=logf, stderr=subprocess.STDOUT, timeout=180)
+        r = run_snapshot_helper(
+            [sys.executable, "-X", "utf8", os.path.abspath(__file__), "up", "--pack", pack_name,
+             "--display", "none", "--no-audio", "--scan" if scan else "--no-scan"],
+            developer=for_miniapp, cwd=ROOT, env=env,
+            stdout=logf, stderr=subprocess.STDOUT, timeout=180)
     if r.returncode != 0:
         return 1, f"启动快照盘失败（见 {os.path.relpath(log_path, ROOT)}）"
 
+    # 全局记录可能已被另一场启动更新。只认这次私有目录里记录的子进程。
+    launched = procutil.read_pid_record(work / "qemu.pid")
+    if launched is None:
+        return 1, "未找到本次快照的启动记录，未保存。"
+    pid = launched.pid
+
+    def alive():
+        return own_qemu_pid() == pid and procutil.pid_matches(launched)
+
+    if not alive():
+        return 1, "快照用的 QEMU 已退出或已切换，未保存。"
+
+    def monitor(command, timeout=240):
+        if not alive() or not _port_owned_by(MONITOR_PORT, pid, "snapshot"):
+            raise OSError("快照用的监视器端口归属已改变")
+        return _hmp(command, timeout=timeout)
+
+    def capture():
+        frame = work / "desktop.ppm"
+        frame.unlink(missing_ok=True)
+        # QEMU 的 cwd 是项目根。相对路径只含受控的临时目录名。
+        monitor("screendump " + frame.relative_to(ROOT).as_posix(), timeout=10)
+        return frame.read_bytes()
+
+    try:
+        if visual:
+            if not fast_snapshot.wait_for_desktop(work / "serial.log", capture, alive,
+                                                  pack.xres, pack.yres, layout=layout,
+                                                  settle=5 if for_miniapp else 15,
+                                                  check_a6_setup=for_miniapp and pack.name == "a6pro"):
+                return 1, "未确认稳定、完整的首页，已取消保存快照。"
+        elif not _wait_for_miniapp(env):
+            return 1, "客机里没等到 miniapp，快照没建（见 vm/fast-save.log）。"
+        if for_miniapp:
+            import fast_amr
+            try:
+                fast_amr.ready(sys.modules[__name__], pid)
+            except RuntimeError as exc:
+                return 1, f"开发快照未保存，{exc}"
+            if pack.name in ("s6pro", "x7"):
+                fast_amr.prepare_touch(sys.modules[__name__], pid, alive, capture, pack, layout)
+            elif visual and not fast_snapshot.wait_for_desktop(
+                    work / "serial.log", capture, alive, pack.xres, pack.yres, layout=layout,
+                    timeout=20, settle=1):
+                return 1, "调试服务就绪后首页发生变化，未保存开发快照。"
+        out = monitor("savevm " + FAST_TAG)
+        if "error" in out.lower():
+            return 1, f"savevm 失败：{out.strip()[-300:]}"
+    finally:
+        if alive() and _port_owned_by(MONITOR_PORT, pid, "snapshot"):
+            _hmp_quit()
+            for _ in range(40):
+                if not alive():
+                    break
+                time.sleep(0.25)
+    if procutil.pid_matches(launched):
+        return 1, "快照用的 QEMU 尚未退出，未替换快照。"
+    check = subprocess.run([QEMU_IMG, "info", "--output=json", tmp],
+                           capture_output=True, timeout=30)
+    if check.returncode or not fast_snapshot.has_vm_state(check.stdout, FAST_TAG):
+        return 1, "未找到包含虚拟机运行状态的首页快照。"
+    info = {"pack": pack_name, "tag": FAST_TAG,
+            "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "memory": mem, "smp": smp, "audio": False, "scan": scan,
+            "display_rom": _display_rom()}
+    if for_miniapp:
+        info["amr_ready"] = True
+        if pack.name in ("s6pro", "x7"):
+            info["amr_touch"] = True
+    with (work / "state.json").open("w", encoding="utf-8", newline="\n") as f:
+        json.dump(info, f, ensure_ascii=False, indent=1)
+    fast_snapshot.publish(work, fast, meta)
+    return 0, (f"快照已建立：{os.path.relpath(fast, ROOT)}"
+               f"（{mem}/{smp} vCPU，无声音；冷启动仍保留声音）")
+
+
+def _wait_for_miniapp(env):
+    """未提供桌面识别规则的固件继续沿用原来的等待方式。"""
     try:
         subprocess.run([sys.executable, "-X", "utf8", os.path.abspath(__file__),
                         "wait", "--timeout", "120"], cwd=ROOT, env=env,
@@ -1125,32 +1262,17 @@ def save_fast_snapshot(pack_name, force=False):
             break
         time.sleep(2)
     if not found:
-        _hmp_quit()
-        return 1, "客机里没等到 miniapp，快照没建（见 vm/fast-save.log）。"
+        return False
     # 等 app 的首页画出来（冷启动实测 ~25–30 s）；快照宁可晚一点，也不要半启动。
     time.sleep(30)
-    out = _hmp("savevm " + FAST_TAG)
-    if "Error" in out:
-        _hmp_quit()
-        return 1, f"savevm 失败：{out.strip()[-300:]}"
-    snaps = _hmp("info snapshots")
-    _hmp_quit()
-    for _ in range(20):
-        if not vm_running():
-            break
-        time.sleep(0.5)
-    if FAST_TAG not in snaps:
-        return 1, f"快照没有出现在 info snapshots 里：{snaps.strip()[-300:]}"
-    info = {"pack": pack_name, "tag": FAST_TAG,
-            "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "memory": mem, "smp": smp, "audio": False}
-    with open(meta, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(info, f, ensure_ascii=False, indent=1)
-    return 0, (f"快照已建立：{os.path.relpath(fast, ROOT)}"
-               f"（{mem}/{smp} vCPU，无声音；冷启动仍保留声音）")
+    return True
 
 
 def cmd_fast(args):
+    for_miniapp = getattr(args, "for_miniapp", False)
+    if for_miniapp and args.mode != "save":
+        print("dpctl: --for-miniapp 只能用于 fast save", file=sys.stderr)
+        return 2
     try:
         pack = packlib.pick_pack(args.pack)
     except PackError as e:
@@ -1163,9 +1285,10 @@ def cmd_fast(args):
             return 0
         print(f"{pack.name}: 快照可用  {os.path.relpath(st['state'], ROOT)}\n"
               f"  created={st.get('created')}  tag={st.get('tag')}  "
-              f"memory={st.get('memory')}  smp={st.get('smp')}  audio={st.get('audio')}")
+              f"memory={st.get('memory')}  smp={st.get('smp')}  audio={st.get('audio')}  "
+              f"scan={st.get('scan', False)}  amr_ready={st.get('amr_ready') is True}")
         return 0
-    rc, msg = save_fast_snapshot(pack.name, force=args.force)
+    rc, msg = save_fast_snapshot(pack.name, force=args.force, for_miniapp=for_miniapp)
     print(msg)
     return rc
 
@@ -1636,12 +1759,45 @@ def _preflight_project_ports(ports=None):
     return True, ""
 
 
-def cmd_up(args):
+def _use_raw_initrd(args, mem, reserve_mb):
+    """免去宿主压缩与客机解压。快照沿用原布局，空间不足时自动保留 gzip。"""
+    if args.fast or os.environ.get("DICTPEN_LOADVM") or os.environ.get("DICTPEN_SNAPSHOT") == "1":
+        return False
+    choice = getattr(args, "raw_initrd", None)
+    if choice is not None:
+        return choice
+    if parse_size_mb(mem) < 2048:
+        return False
+    try:
+        return shutil.disk_usage(VM).free >= (2048 + reserve_mb) * 1024**2
+    except OSError:
+        return False
+
+
+def cmd_up(args, *, boot_work=nullcontext):
+    if getattr(args, "raw_initrd", None) is not None and (args.mode != "system" or args.fast):
+        print("dpctl: --raw-initrd / --no-raw-initrd 只适用于整机冷启动。", file=sys.stderr)
+        return 2
+    if getattr(args, "ap", None) is not None and (args.mode != "system" or args.fast):
+        print("dpctl: --ap / --no-ap 只适用于整机冷启动。", file=sys.stderr)
+        return 2
+    atomic_watch = getattr(args, "watch_amr_atomic", False)
+    if atomic_watch and not (args.mode == "system" and args.fast and args.amr):
+        print("dpctl: --watch-amr-atomic 需要整机 --fast 和 --amr FILE。", file=sys.stderr)
+        return 2
     direct_init = getattr(args, "direct_init", None)
     if direct_init and args.mode != "bwrap":
         print("dpctl: --direct-init 需要 --mode bwrap。", file=sys.stderr)
         return 2
-    reuse = getattr(args, "reuse", False)
+    watch_amr = getattr(args, "watch_amr", False)
+    if watch_amr and (not args.amr or not (args.mode == "bwrap" or (args.mode == "system" and args.fast))):
+        print("dpctl: --watch-amr 需要 --amr FILE，配合 --fast 或 --mode bwrap 使用。", file=sys.stderr)
+        return 2
+    dev_session = getattr(args, "dev_session", False) or (watch_amr and args.mode == "bwrap")
+    if dev_session and (args.mode != "bwrap" or not args.amr or direct_init):
+        print("dpctl: --dev-session 需要 --mode bwrap --amr FILE，自动准备内核，请省略 --direct-init。", file=sys.stderr)
+        return 2
+    reuse = getattr(args, "reuse", False) or dev_session
     if reuse and (args.mode != "bwrap" or not args.amr):
         print("dpctl: --reuse 需要 --mode bwrap --amr FILE。", file=sys.stderr)
         return 2
@@ -1654,20 +1810,40 @@ def cmd_up(args):
             return 2
         try:
             pack = packlib.pick_pack(args.pack or current_pack_name())
-            return bwrap_launch.launch(sys.modules[__name__], pack, args.headless or args.display == "none", amr=args.amr, reuse=reuse, direct_init=direct_init)
+            return bwrap_launch.launch(sys.modules[__name__], pack, args.headless or args.display == "none",
+                                       amr=args.amr, reuse=reuse, direct_init=direct_init,
+                                       dev_session=dev_session, watch_amr=watch_amr)
         except (PackError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"dpctl: {exc}", file=sys.stderr)
             return 2
     if args.mode == "miniapp":
         return cmd_up_miniapp(args)
-    if args.amr or args.runtime_dir:
-        print("dpctl: --amr 可用于 --mode bwrap 或 --mode miniapp；--runtime-dir 仅用于 --mode miniapp。", file=sys.stderr)
+    if args.runtime_dir or (args.amr and not args.fast):
+        print("dpctl: --amr 可用于 bwrap、miniapp 或整机 --fast。--runtime-dir 仅用于 miniapp。", file=sys.stderr)
         return 2
+    if args.amr:
+        import fast_amr
+        watcher = None
+        try:
+            amr = fast_amr.local_file(sys.modules[__name__], args.amr)
+            if watch_amr or atomic_watch:
+                from amr_watch import BuildWatch
+                watcher = BuildWatch(amr, atomic=atomic_watch)
+                watcher.check_initial()
+        except (ValueError, OSError) as exc:
+            print(f"dpctl: {exc}", file=sys.stderr)
+            return 2
     ok, preflight_msg = _preflight_project_ports(project_ports_for(args))
     if not ok:
         print(preflight_msg)
         return 1
     if vm_running():
+        if args.amr:
+            print("dpctl: 已有整机在运行，未向它传输 AMR。请先关闭整机。", file=sys.stderr)
+            return 1
+        if os.environ.get("DICTPEN_SNAPSHOT") == "1":
+            print("dpctl: 另一个虚拟机已启动，取消本次快照。")
+            return 1
         # 双击 run-vm.cmd 的本意是「看这台笔」。已经在跑的时候只丢一句英文报错、然后关窗，
         # 人就以为坏了（2026-10-25 人报）。这里调实时画面（vmgui），不是截图轮询。
         print(f"虚拟机已在运行（pid {read_pid() or qemu_pids()}）。")
@@ -1695,7 +1871,8 @@ def cmd_up(args):
         print("  `python scripts/dpctl.py packs " + pack.name + "` 查看明细；"
               "固件需自行下载（见包内 README）")
         return 2
-    bad = pack.verify_md5()
+    with boot_work():
+        bad = pack.verify_boot()
     if bad:
         print(f"dpctl: 固件包 {pack.name} 的镜像校验不过（可删掉该文件重新下载）：")
         for rel, want, got in bad:
@@ -1708,10 +1885,15 @@ def cmd_up(args):
         print("       或设 DICTPEN_QEMU=/path/to/qemu-system-aarch64")
         return 2
 
+    display_rom = bool(os.environ.get("DICTPEN_LOADVM")) or _display_rom()
     if getattr(args, "fast", False):
         st = fast_status(pack.name)
         if not st["ready"]:
             print(f"dpctl: {pack.name} 还没有快速启动快照；先跑 `dpctl fast save`")
+            return 2
+        if args.amr and pack.name in ("s6pro", "x7") and st.get("amr_touch") is not True:
+            print(f"dpctl: 请先用 fast save --pack {pack.name} --for-miniapp 制作开发快照。"
+                  "已有快照时可用 --force 替换。")
             return 2
         if args.fresh:
             print("dpctl: --fast 不能和 --fresh 一起用")
@@ -1725,9 +1907,11 @@ def cmd_up(args):
                   f"当前机器是 {mem_now}/{smp_now} vCPU；改回去或重建快照")
             return 2
         args.audio = False
-        if getattr(args, "scan", True):
-            print("fast: 快速启动不使用「扫描翻译」预加载（固定 --no-scan）")
-        args.scan = False
+        # 恢复的是运行中的内存。启动参数不能重做已经完成的 S00scan。
+        display_rom = _display_rom(st)
+        args.scan = st.get("scan", False)
+        if not args.scan and pack.adapt.get("snapshot_scan") is True:
+            print("fast: 此旧快照未预加载扫描翻译。若查词页空白，请关机后重建快照。")
         os.environ["DICTPEN_STATE_IMG"] = st["state"]
         os.environ["DICTPEN_STATE_FMT"] = "qcow2"
         os.environ["DICTPEN_LOADVM"] = FAST_TAG
@@ -1744,11 +1928,14 @@ def cmd_up(args):
         print(f"dpctl: 框架缺少基础 initramfs：{base_initrd}\n"
               "  先跑 `python scripts/bootstrap.py`（见 README《重建环境》）")
         return 2
-    # 框架通用 initramfs + 包的 patches/pack.env/EDID -> 本次启动专用的 initrd
-    initrd = packlib.ensure_initrd(pack, base_initrd, runtime.initramfs_extra(pack), VM)
-
     state_img = os.environ.get("DICTPEN_STATE_IMG") or state_img_for(pack.name)
     state_size = pack.state_size_mb or 512
+    mem, smp, mem_src, _mach_err = machine_plan(pack.name, runtime)
+    reserve_mb = state_size if args.fresh or not os.path.exists(state_img) else 0
+    raw_initrd = _use_raw_initrd(args, mem, reserve_mb)
+    with boot_work():
+        initrd = packlib.ensure_initrd(pack, base_initrd, runtime.initramfs_extra(pack), VM,
+                                       compress=not raw_initrd)
     if args.fresh and os.path.exists(state_img):
         os.remove(state_img)
     if not os.path.exists(state_img):
@@ -1770,6 +1957,8 @@ def cmd_up(args):
     # guest 的应用注册表。关掉能省掉起机时那 2 秒左右的页面预加载。
     if not getattr(args, "scan", True):
         append += " DICTPEN_SCAN=0"
+    if getattr(args, "ap", None) is not None:
+        append += " DICTPEN_AP=" + ("1" if args.ap else "0")
     # 真设备凭证：开机钩子（S00sysinfo）读这四个，写进 system_info.bin
     for k, v in (("sn", getattr(args, "sn", None)),
                  ("uuid", getattr(args, "uuid", None)),
@@ -1785,8 +1974,7 @@ def cmd_up(args):
     # 显示前端：默认交给 vmgui（QEMU 自身 -display none，画面走 QMP），
     # gtk 保留为回退。选 vmgui 前先确认宿主机有带 PySide6 的解释器，
     # 免得启动完才发现没窗口可用。
-    # `vnc`（决策 #72）：画面改走 QEMU 的 VNC 推流（4448），QMP 4446 照旧独占 ——
-    # 只换帧的来路，输入仍走 QMP（`backends/vnc.py` 尚未落地，这一挡先只保证能起）。
+    # VNC 只传画面，控制台的输入和主动截图继续走 QMP。
     frontend = None
     vnc = False
     if args.rescue or args.headless or args.display == "none":
@@ -1805,7 +1993,6 @@ def cmd_up(args):
             display = "gtk"
 
     # 与机型无关的部分（内核/驱动/显示设备由 runtime 组装）。
-    mem, smp, mem_src, _mach_err = machine_plan(pack.name, runtime)
     give = parse_size_mb(mem)
     host = host_memory_mb()
     if host and give * 4 > host * 3:          # 超过宿主内存 3/4：TCG 会把宿主换页换到不能动
@@ -1813,7 +2000,8 @@ def cmd_up(args):
               f"超过四分之三，起得来也会卡。（改：`vm/machine.toml` 的 [{pack.name}] memory）")
     audio = bool(getattr(args, "audio", False))
     ctx = BootContext(kernel=runtime.kernel(pack), initrd=initrd, append=append,
-                      state_img=state_img, mem=mem, smp=smp, audio=audio)
+                      state_img=state_img, mem=mem, smp=smp, audio=audio,
+                      display_rom=display_rom)
     # 声音：dsound 走宿主默认声卡；`hda-duplex` 是 QEMU 自带的那颗 HDA codec。
     # 声音：dsound 走宿主默认声卡；hda-duplex 必须显式绑 audiodev，否则 QEMU 报
     # `no default audio driver available`（实测）。客机侧要 snd 模块（见 initrd 清单）。
@@ -1837,6 +2025,9 @@ def cmd_up(args):
         audio_args = ["-audiodev", audio_dev, "-device", "qemu-xhci,id=xhci"]
         for _ in range(cards):
             audio_args += ["-device", "usb-audio,bus=xhci.0,audiodev=snd0"]
+    serial_log = SERIAL_LOG
+    if os.environ.get("DICTPEN_SNAPSHOT") == "1":
+        serial_log = os.environ.get("DICTPEN_SNAPSHOT_LOG") or serial_log
     cmd = [QEMU] + runtime.platform_args(pack, ctx) + audio_args + [
            "-device", "virtio-keyboard-pci",
            "-device", "virtio-tablet-pci",
@@ -1847,7 +2038,7 @@ def cmd_up(args):
            "-monitor", f"tcp:127.0.0.1:{MONITOR_PORT},server,nowait",
            "-qmp", f"tcp:127.0.0.1:{QMP_PORT},server,nowait",
            "-chardev", f"socket,id=s0,host=127.0.0.1,port={SERIAL_PORT},server=on,"
-                       f"wait=off,logfile={SERIAL_LOG}",
+                       f"wait=off,logfile={serial_log}",
            "-serial", "chardev:s0",
            # second serial port: the guest attaches hci_uart to /dev/ttyAMA1
            # (btattach) and scripts/bt-hci-emu.py is the controller at the other
@@ -1856,9 +2047,7 @@ def cmd_up(args):
                        f"wait=off",
            "-serial", "chardev:s1"]
     if vnc:
-        # 画面走推流（决策 #72）：`-display none` 仍在，只是多开一个 VNC 服务端。
-        # 实测 QEMU 11.1.1 两者可共存（`-M none -display none -vnc 127.0.0.1:15999`）。
-        cmd += ["-vnc", f"127.0.0.1:{VNC_PORT}"]
+        cmd += ["-vnc", f"127.0.0.1:{VNC_DISPLAY}"]
     # DICTPEN_TRACE="virtio_gpu*" logs QEMU trace events to vm/trace.log - the
     # way to see whether the guest actually flushes its framebuffer to the host.
     if os.environ.get("DICTPEN_TRACE"):
@@ -1871,7 +2060,23 @@ def cmd_up(args):
     proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT,
                             creationflags=flags)
     procutil.write_pid_record(PID_FILE, proc.pid)
+    if os.environ.get("DICTPEN_SNAPSHOT") == "1":
+        folder = Path(state_img).parent
+        if folder.parent == Path(VM) and folder.name.startswith("fast-save-"):
+            procutil.write_pid_record(folder / "qemu.pid", proc.pid)
     write_current_pack(pack.name)
+    if is_windows():
+        import qemu_cpu
+        if qemu_cpu.prefer_interactive(proc, developer=bool(args.amr)):
+            print("  已为本次 QEMU 请求交互式调度")
+    # 实验功能只作用于本次启动的整机 QEMU，不改控制台或已运行的 VM。
+    if is_windows() and os.environ.get("DICTPEN_QEMU_PERFORMANCE_CORES") == "1":
+        import qemu_cpu
+        count = qemu_cpu.prefer_performance_cores(proc, smp)
+        if count:
+            print(f"  QEMU 使用性能核心（{count} 个逻辑处理器）")
+        else:
+            print("  QEMU 保留原有 CPU 调度设置")
     print(f"VM started (pid {proc.pid})"
           + (", GUI window should appear" if display == "gtk" else ""))
     print(f"  log:    {os.path.relpath(QEMU_LOG, ROOT)}")
@@ -1892,6 +2097,12 @@ def cmd_up(args):
         start_vmgui(frontend, pack.client_profile, pack.name)
     elif args.pointer is not False and display == "gtk":
         start_pointer()
+    if args.amr:
+        try:
+            fast_amr.launch(sys.modules[__name__], proc, amr, watcher)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"dpctl: 快照内启动小程序失败，{exc}。可用 dpctl status 检查整机。", file=sys.stderr)
+            return 1
     return 0
 
 
@@ -2036,6 +2247,13 @@ def cmd_down(args):
         # 「立即断电」：不请 guest 关机，直接收进程（决策 #71）。
         print("force: killing qemu without asking the guest to power off ...")
     else:
+        import vm_standby
+        if vm_standby.marked(PID_FILE, own):
+            try:
+                vm_standby.control(PID_FILE, MONITOR_PORT, resume=True, expected_pid=own)
+            except OSError as exc:
+                print(f"唤醒失败，已取消关机：{exc}", file=sys.stderr)
+                return 1
         print("asking the guest to power off ...")
         _graceful_poweroff(own)
         for _ in range(15):
@@ -2052,9 +2270,12 @@ def cmd_down(args):
 
 
 def cmd_status(args):
+    import vm_standby
     own = own_qemu_pid()
     foreign = foreign_qemus()
-    if own:
+    if own and vm_standby.marked(PID_FILE, own):
+        print(f"VM:      standby requested (pid {own})  dpctl resume 唤醒")
+    elif own:
         print(f"VM:      running (pid {own})")
     else:
         print("VM:      stopped")
@@ -3053,17 +3274,23 @@ def cmd_battery(args):
     return 0
 
 
-def main():
+def main(*, standalone=False):
     ap = argparse.ArgumentParser(prog="dpctl", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("up", help="start the VM (GUI + persistent state disk)")
+    p.add_argument("--watch-amr-atomic", action="store_true",
+                   help="整机 --fast 下监视 AMR，仅供写完临时包再原子替换的构建器，逐项校验后重载")
     p.add_argument("--mode", choices=["system", "miniapp", "bwrap"], default="system",
                    help="system 启动整机（默认），bwrap 启动固件首页，miniapp 安装并打开指定小程序")
     p.add_argument("--direct-init", metavar="DIR", help="S6 Pro、A6 Pro、A7 Pro、A7P、P5、X3S342、X5 Pro、X6 Pro、X7 或 S7 Pro bwrap 使用目录中的 Debian amd64 内核和 initramfs")
     p.add_argument("--reuse", action="store_true", help="复用打开的同机型 bwrap 小程序会话")
-    p.add_argument("--amr", metavar="FILE", help="miniapp 或 bwrap 模式要启动的 .amr 文件")
+    p.add_argument("--watch-amr", action="store_true",
+                   help="整机 --fast 或 bwrap 开发会话，监视指定的 AMR 文件，构建完成后自动重载")
+    p.add_argument("--dev-session", action="store_true",
+                   help="bwrap 开发会话，首次自动准备直启文件，之后直启并复用同机型会话")
+    p.add_argument("--amr", metavar="FILE", help="在 miniapp、bwrap 或整机 --fast 快照中启动 .amr 文件")
     p.add_argument("--runtime-dir", metavar="DIR",
                    help="miniapp 模式的运行时目录")
     p.add_argument("--fresh", action="store_true", help="wipe the persistent state disk")
@@ -3071,14 +3298,18 @@ def main():
                    help="从快速启动快照恢复（无声音；快照用 `dpctl fast save` 建）")
     p.add_argument("--scan", action=argparse.BooleanOptionalAction, default=True,
                    help="冷启动时预加载「扫描翻译」查词页（默认开）；--no-scan 跳过它，"
-                        "起机更快。快速启动固定不加载")
+                        "部分机型关闭后查词页会空白。快速启动沿用快照设置")
     p.add_argument("--headless", action="store_true", help="no GUI at all")
+    p.add_argument("--raw-initrd", action=argparse.BooleanOptionalAction, default=None,
+                   help="整机冷启动用未压缩的 initrd（自动选择，需更多磁盘空间）。--no-raw-initrd 用 gzip")
+    p.add_argument("--ap", action=argparse.BooleanOptionalAction, default=None,
+                   help="整机冷启动时自动连接虚拟 Wi-Fi。--no-ap 关闭热点，省略时按包配置启动")
     p.add_argument("--audio", action=argparse.BooleanOptionalAction, default=True,
                    help="客机声音送到宿主机（默认开：QEMU usb-audio；Windows 走 dsound，"
                         "Linux 走 PulseAudio/ALSA）；--no-audio 关掉")
     p.add_argument("--display", choices=["vmgui", "gtk", "none", "vnc"], default="vmgui",
                    help="显示前端：vmgui（默认，QMP + PySide6 客户端）| gtk（QEMU 自带窗口）"
-                        "| none（不要窗口）| vnc（画面走 VNC 推流 tcp:127.0.0.1:4448，"
+                        f"| none（不要窗口）| vnc（画面走 VNC 推流 tcp:127.0.0.1:{VNC_PORT}，"
                         "QMP 4446 照旧独占）")
     p.add_argument("--dev", action="store_true", help="keep the miniapp launcher enabled")
     p.add_argument("--rescue", action="store_true",
@@ -3132,7 +3363,14 @@ def main():
     p.add_argument("mode", choices=["save", "status"])
     p.add_argument("--pack", metavar="NAME")
     p.add_argument("--force", action="store_true", help="覆盖已有快照")
+    p.add_argument("--for-miniapp", action="store_true",
+                   help="开发快照，保存前核实客机 SSH 和 MiniApp 调试服务，S6 Pro 和 X7 会在首页空白处初始化触摸")
     p.set_defaults(func=cmd_fast)
+
+    p = sub.add_parser("standby", help="整机待机，保留内存和端口，退出 QEMU 将丢失本次会话")
+    p.set_defaults(func=cmd_standby, resume=False)
+    p = sub.add_parser("resume", help="原地唤醒本项目的待机客机")
+    p.set_defaults(func=cmd_standby, resume=True)
 
     p = sub.add_parser("down", help="stop the VM")
     p.add_argument("--force", action="store_true",
@@ -3253,6 +3491,11 @@ def main():
 
     args = ap.parse_args()
     try:
+        # Never change scheduling in an embedding process or a running watcher.
+        if (standalone and args.func is cmd_up and args.mode == "system"
+                and args.fast and args.amr and is_windows()):
+            from qemu_cpu import interactive_boot_work
+            return cmd_up(args, boot_work=interactive_boot_work)
         return args.func(args)
     except ForeignEndpoint as exc:
         print(f"dpctl: {exc}", file=sys.stderr)
@@ -3260,4 +3503,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(standalone=True))

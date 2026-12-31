@@ -46,6 +46,8 @@ cards = 1
 volume_card = 0
 
 [adapt]
+# 快速快照只在首页稳定后保存。高度不含上下留边，分隔线坐标相对虚拟屏幕。
+snapshot_home = { height = 254, cuts = [210, 403] }
 battery = true                      # 假电量，避免进桌面后低电量关机
 license = true                      # 开发凭证
 ap = true                           # 虚拟 AP（wlan1 广播 Youdao-VM），应用联网页要用
@@ -61,6 +63,25 @@ extra = ["../_shared/weston.tar", "../_shared/weston9.tar", "patches/S55vm-ui",
 
 [state]
 size_mb = 2048
+
+# 整机启动可并行校验四段 SHA-256。节名对应下方 [checks] 的整文件 MD5。
+[boot_checks."12bb1b885162bd4470d6ff4c90a77b3b"]
+bytes = 1610612736
+sha256 = [
+  "0d1920894d978abb0303cc28f26641e0b8a1725863f5825c9193ec0566150afc",
+  "c7285b4f88f05337f1264e373b5ce187669d80a1eec5e24d1d1bcdfb8e700c0b",
+  "43b6544085797c5aa5788f853b678f70fa6839aab4d29afc497ca3b1b355271c",
+  "916b30fcfef53488c12b1f635907041c89be4ebd3d147e0bac64f1ba96ff7795",
+]
+
+[boot_checks."e5cc77e890d98ea904e9c8f19d9b00c3"]
+bytes = 774897664
+sha256 = [
+  "bee479fd13dd1616ca54e5da941cd9b2636e4c849aef19c5748d6c7d902c5ff0",
+  "c738c0f3de5b3246d2e67794d320c42acc91903d661550e1293f14ec8cef0f94",
+  "bde7aa29bc745e84efcd0ed0d9fccbe09b9b34a447cb0bbb818870c9da097ff1",
+  "c979ebc6e5ee07e75a3982fc7bacf303eff0a0a32fc4475c58f84e7f4cc08ee6",
+]
 
 [checks]
 "images/x3s342-merged.img"    = { md5 = "12bb1b885162bd4470d6ff4c90a77b3b" }

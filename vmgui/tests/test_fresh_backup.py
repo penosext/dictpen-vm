@@ -155,8 +155,8 @@ class TestFreshUiFlow(unittest.TestCase):
         self._saved_state = harness.state_image
         self._saved_start = harness.start_vm_fresh
         harness.state_image = lambda pack: (self.src, len(self.data))
-        harness.start_vm_fresh = lambda pack, skip_backup=False: (
-            self.calls.append((pack, skip_backup)) or (0, "up"))
+        harness.start_vm_fresh = lambda pack, skip_backup=False, *, vnc=False: (
+            self.calls.append((pack, skip_backup, vnc)) or (0, "up"))
 
         cfg = Config.load(cli_overrides={
             "connection": {"uri": "tcp:127.0.0.1:9", "timeout_ms": 200,
@@ -198,7 +198,7 @@ class TestFreshUiFlow(unittest.TestCase):
         self.assertEqual(len(self.asks), 1, "中止框只许弹一次")
         self.assertEqual(self.asks[0][0], T.DLG_FRESH_ABORT_TITLE)
         self.assertEqual(self.asks[0][2], W.FRESH_ABORT_CHOICES)
-        self.assertEqual(self.calls, [("x6pro", True)])
+        self.assertEqual(self.calls, [("x6pro", True, False)])
         self.assertEqual(self._read(), self.data)
         self.assertFalse(os.path.exists(self.src + ".bak"))
 
@@ -213,7 +213,12 @@ class TestFreshUiFlow(unittest.TestCase):
     def test_success_does_not_open_abort_box(self):
         self._run(1 << 30)
         self.assertEqual(self.asks, [])
-        self.assertEqual(self.calls, [("x6pro", True)])
+        self.assertEqual(self.calls, [("x6pro", True, False)])
+
+    def test_vnc_selection_survives_backup(self):
+        self.win.cfg.set_runtime("connection.kind", "vnc")
+        self._run(1 << 30)
+        self.assertEqual(self.calls, [("x6pro", True, True)])
         self.assertTrue(os.path.exists(self.src + ".bak"))
 
     def test_danger_card_lives_on_machine_page_and_keeps_enable_rule(self):

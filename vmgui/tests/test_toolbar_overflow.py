@@ -140,14 +140,14 @@ class TestSplitButtons(Base):
         self.assertIn(win.btn_cut, win.stop_menu.actions())
 
     def test_main_click_runs_start(self):
-        win = self._window()
-        calls = []
-        sync = _SyncThread
-        with mock.patch.object(W.harness, "start_vm",
-                               lambda pack, scan=False: (calls.append((pack, scan)) or (0, ""))), \
-                self.runtime(thread=sync):
-            win.btn_start.click()
-        self.assertEqual(calls, [("p5", True)])
+        for kind in ("qmp", "vnc"):
+            with self.subTest(kind=kind):
+                win = self._window()
+                win.cfg.set_runtime("connection.kind", kind)
+                with mock.patch.object(W.harness, "start_vm", return_value=(0, "")) as start, \
+                        self.runtime(thread=_SyncThread):
+                    win.btn_start.click()
+                start.assert_called_once_with("p5", scan=True, vnc=kind == "vnc")
 
     def test_menu_item_runs_cut(self):
         win = self._window()

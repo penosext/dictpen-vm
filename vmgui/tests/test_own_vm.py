@@ -244,7 +244,7 @@ class TestVmRunningAndStatus(_Base):
                                   return_value={2222: [procutil.PortOwner(
                                       555, r"C:\d\qemu-system-aarch64.exe")],
                                       4444: [], 4445: [], 4446: [], 4447: [],
-                                      4448: [], 15037: []}):
+                                      10348: [], 15037: []}):
             rc, out = self.call(D.cmd_status, _ns())
         self.assertEqual(rc, 0)
         self.assertIn("VM:      stopped", out)
@@ -633,7 +633,7 @@ class TestUpPreflight(_Base):
     def test_d9_no_conflict_passes_preflight(self):
         with mock.patch.object(procutil, "listeners",
                                return_value={p: [] for p in (
-                                   2222, 4444, 4445, 4446, 4447, 4448, 15037)}), \
+                                   2222, 4444, 4445, 4446, 4447, 10348, 15037)}), \
                 mock.patch.object(D, "own_qemu_pid", return_value=None), \
                 mock.patch.object(D.packlib, "pick_pack",
                                   side_effect=D.PackError("stop-after-preflight")), \
@@ -646,13 +646,13 @@ class TestUpPreflight(_Base):
     def test_d9_preflight_checks_all_seven_ports_once(self):
         with mock.patch.object(procutil, "listeners",
                                return_value={p: [] for p in (
-                                   2222, 4444, 4445, 4446, 4447, 4448, 15037)}) as listen, \
+                                   2222, 4444, 4445, 4446, 4447, 10348, 15037)}) as listen, \
                 mock.patch.object(D, "own_qemu_pid", return_value=None):
             ok, msg = D._preflight_project_ports()
         self.assertTrue(ok)
         listen.assert_called_once()
         self.assertEqual(sorted(listen.call_args.args[0]),
-                         sorted([2222, 4444, 4445, 4446, 4447, 4448, 15037]))
+                         sorted([2222, 4444, 4445, 4446, 4447, 10348, 15037]))
 
     # ---- T3.4 B：预检端口由「将要绑定的参数」决定 ------------------------- #
 
@@ -663,7 +663,7 @@ class TestUpPreflight(_Base):
     def test_b2_ports_table_by_mode(self):
         table = {
             "none": [2222, 4444, 4445, 4446, 4447, 15037],
-            "vnc": [2222, 4444, 4445, 4446, 4447, 15037, 4448],
+            "vnc": [2222, 4444, 4445, 4446, 4447, 15037, 10348],
             "gtk": [2222, 4444, 4445, 4446, 4447, 15037],
             "vmgui": [2222, 4444, 4445, 4446, 4447, 15037],
         }
@@ -681,11 +681,11 @@ class TestUpPreflight(_Base):
         ):
             with self.subTest(**kw):
                 got = sorted(p for _l, p in D.project_ports_for(_up_args(**kw)))
-                self.assertEqual(4448 in got, want_vnc)
+                self.assertEqual(10348 in got, want_vnc)
 
     def test_b3_occupied_vnc_does_not_block_display_none(self):
         with mock.patch.object(procutil, "listeners",
-                               return_value={4448: [procutil.PortOwner(
+                               return_value={10348: [procutil.PortOwner(
                                    9999, "python.exe")]}) as listen, \
                 mock.patch.object(D, "own_qemu_pid", return_value=None), \
                 mock.patch.object(D.packlib, "pick_pack",
@@ -695,17 +695,17 @@ class TestUpPreflight(_Base):
         self.assertEqual(rc, 2, out)
         self.assertIn("stop-after-preflight", out)
         popen.assert_not_called()
-        self.assertNotIn(4448, list(listen.call_args.args[0]))
+        self.assertNotIn(10348, list(listen.call_args.args[0]))
 
     def test_b4_occupied_vnc_blocks_display_vnc(self):
         with mock.patch.object(procutil, "listeners",
-                               return_value={4448: [procutil.PortOwner(
+                               return_value={10348: [procutil.PortOwner(
                                    9999, "python.exe")]}), \
                 mock.patch.object(D, "own_qemu_pid", return_value=None), \
                 mock.patch.object(D.subprocess, "Popen") as popen:
             rc, out = self.call(D.cmd_up, _up_args(display="vnc"))
         self.assertNotEqual(rc, 0)
-        self.assertIn("4448", out)
+        self.assertIn("10348", out)
         self.assertIn("9999", out)
         popen.assert_not_called()
 

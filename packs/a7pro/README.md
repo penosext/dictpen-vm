@@ -257,10 +257,9 @@ guest 里所有服务反复重启并报 `No space left on device`。
 overlay 建 upper **之前**做，直接对 `/state` 干活。
 
 **修复**（`scripts/initramfs-init.sh`）：
-- 挂载状态盘后、创建 `/state/upper` 前，先清掉两块已知浪费：
-  - `/userdisk/swap/swap.file` **257 MiB**——厂商的 swapfile。VM 有 2 GiB 内存，
-    `/proc/swaps` 里 `Used = 0`，纯浪费。`/init` 阶段它还没被 `mkswap` 激活
-    （那是 vendor init 在 `switch_root` 之后才做的事），所以可以直接删。
+- 挂载状态盘后、创建 `/state/upper` 前，先检查空间和日志数量。
+  - `/userdisk/swap/swap.file` 是固件的交换文件。默认复用已完整分配的 256 MiB 文件，
+    避免每次开机重新写入。状态盘可用空间不足 64 MiB 或检查失败时会在激活前回收它。
   - 按数量封顶 `*/applog`、`userdisk/corefile`（默认留 500 个）。
 - **特意不动** `userdisk/secondary`：它不是 `/userdata/miniapp` 的重复副本，
   两者 inode 不同（`65040:92` vs `65040:2073`），miniapp 会把二级应用直接解压
@@ -453,7 +452,7 @@ python scripts\dpctl.py screenshot --out vm\shots\s.png
 ```
 
 判断修复是否生效看串口日志：
-- `### state: reclaim ...` 后面应出现 `state: removed vendor swapfile`；
+- 已有交换文件时，`### state: reclaim ...` 后面应出现 `state: reusing vendor swapfile` 或 `state: removed vendor swapfile`。
 - **不应**再出现 `overlayfs: failed to create directory /state/work/work`；
 - **不应**再出现 `Read-only file system`（之前有 20 多处）。
 
@@ -473,8 +472,8 @@ python scripts\dpctl.py sh -c ^
 
 - **能力**：Home，码 **102**（`Y09_RV1106_V0.home_key_id = gpio-keys`）；本包固件没有音量键项。
 - **做法**：`patches/vm-keys.pl` + `vm-keys-apply` + `vm-keys.env` + `vm-keys.sh` 钩子；
-  板型串 `Rockchip RV1106 for Y09 V10 Board`。首次 app 启动前换 model 会黑屏，故由
-  `S50vm-keys` 等首 app 起来后 apply、停掉 runDictPen 与 app、直接启动一个 miniapp。
+  板型串 `Rockchip RV1106 for Y09 V10 Board`。显示初始化后，`S50vm-keys` 安装按键并重启应用，
+  重启后保留 `theme-y09` 布局。保存快速启动快照时会等待桌面稳定。
 - **验证**：冷启动后选年级页 → 桌面（`vm/shots/_a7_final_after.png`）；单实例；控制台只亮 Home。
 - 快速启动可选：`dpctl fast save --pack a7pro`（无音频，见 README 与台账 Q93）。
 

@@ -59,4 +59,4 @@ class RockchipExt4Runtime(Runtime):
                 "-m", ctx.mem or self.default_mem,
                  "-accel", "tcg," + os.environ.get("DICTPEN_TCG", "thread=multi"), "-kernel", ctx.kernel,
                  "-initrd", ctx.initrd, "-append", ctx.append]
-                + self.drive_args(pack, ctx.state_img) + self.display_args(pack))
+                + self.drive_args(pack, ctx.state_img) + self.display_args(pack, ctx))

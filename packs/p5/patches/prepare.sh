@@ -25,11 +25,12 @@ done
 # 合成器双载荷（guest 侧 S50vm-ui 首启解开）：
 #   weston.tar  = bookworm 运行库 + loader（P5 系统 glibc 2.29 太老）
 #   weston9.tar = weston 9 本体（libfalcon 走 wl_shell，weston 10 编译掉了该协议）
-if [ -f /patches/weston.tar ]; then
+# The desktop only unpacks a tarball when its executable is missing.
+if [ ! -x "$TARGET/userdata/debweston/usr/bin/weston" ] && [ -f /patches/weston.tar ]; then
     cp -f /patches/weston.tar "$TARGET/userdata/weston.tar"
     echo "p5: weston payload staged"
 fi
-if [ -f /patches/weston9.tar ]; then
+if [ ! -x "$TARGET/userdata/debweston9/usr/bin/weston" ] && [ -f /patches/weston9.tar ]; then
     cp -f /patches/weston9.tar "$TARGET/userdata/weston9.tar"
     echo "p5: weston9 payload staged"
 fi

@@ -2,8 +2,8 @@
 
 纪律（见 `vm/ui-council/31-trae-changeset.md` 与 `90-decisions.md`）：
 
-* **单趟** ``ls -l /proc/[0-9]*/fd`` + awk —— 逐个 pid fork ``ls`` 的写法实测 5.137 s，
-  这一版 0.754 s；不这么写，"5 s 一轮"从第一天就超预算（决策 #20）。
+* **单趟** ``ls -l /proc/[0-9]*/fd`` + awk。流式筛选设备和 PID，每个命中的进程
+  只读一次名称，避免每 5 秒复制和解析三遍完整的文件描述符列表（决策 #20）。
 * 触摸节点 ``device.tp`` 是**软链**（``/dev/input/by-path/axs_ts``），读者用**解析后的
   真名**（``/dev/input/event2``）打开它 → 必须 ``readlink -f`` 之后两个名字都匹配，
   否则 ``holder`` 恒空、灯恒灭（决策 #18）。
@@ -53,37 +53,40 @@ END {
 }
 """
 
+# 一次流式读完 ls 的输出。每个 PID 可以同时持有触摸、键盘和鼠标设备。
+_FD_MATCH_AWK = r"""
+  BEGIN { n = 0
+          if (pat != "") a[++n] = pat
+          if (pat2 != "" && pat2 != pat) a[++n] = pat2 }
+  /^\/proc\/[0-9]+\/fd:$/ { split($1,p,"/"); pid=p[3]; next }
+  pid && / -> / {
+    t = $0; sub(/^.* -> /, "", t); sub(/ \(deleted\)$/, "", t)
+    for (i = 1; i <= n; i++) if (t == a[i]) print pid, "h"
+    if (t ~ /^\/dev\/input\/event/) print pid, "r"
+    if (t ~ /^\/dev\/input\/mouse/) print pid, "m"
+  }
+"""
+
+# sort -u 保留原来的 PID 字典序。每个 PID 只读一次 comm，进程退出时留空。
+_FD_NAMES_AWK = r"""
+  $1 != pid {
+    pid = $1; f = "/proc/" pid "/comm"; name = ""
+    if ((getline name < f) <= 0) name = ""
+    close(f)
+  }
+  $2 == "h" && h == "" { h = pid ":" name }
+  $2 == "r" { r = r name " " }
+  $2 == "m" { m = m name " " }
+  END { print "holder=" h; print "readers=" r; print "mice=" m }
+"""
+
 # guest 侧要读的 cfg.json（含 device.tp）。路径由脚本内固定：两族固件都用这个。
 _SCRIPT_SRC = r"""cfg=/etc/miniapp/resources/cfg.json
 tp=$(sed -n 's/.*"tp" *: *"\([^"]*\)".*/\1/p' "$cfg" 2>/dev/null | head -1)
 real=$(readlink -f "$tp" 2>/dev/null)
-L=$(ls -l /proc/[0-9]*/fd 2>/dev/null)
-# F1：**精确等值**匹配链接目标，别用子串 —— '/dev/input/event2' 不能命中
-#     '/dev/input/event21'（设备数上两位数就会假 holder）。目标取 ' -> ' 之后那一列，
-#     去掉内核给"仍被打开但已消失"节点的 ' (deleted)' 后缀。
-h=$(echo "$L" | awk -v pat="$real" -v pat2="$tp" '
-  BEGIN { n = 0
-          if (pat != "") a[++n] = pat
-          if (pat2 != "" && pat2 != pat) a[++n] = pat2 }
-  /^\/proc\// { pid=$1; sub(/^\/proc\//,"",pid); sub(/\/fd:?$/,"",pid); next }
-  { t = $0; sub(/^.* -> /, "", t); sub(/ \(deleted\)$/, "", t)
-    for (i = 1; i <= n; i++) if (t == a[i]) { print pid; next } }
-' | sort -u | while read p; do echo "$p:$(cat /proc/$p/comm 2>/dev/null)"; done)
-echo "holder=$(echo "$h" | head -1)"
-r=$(echo "$L" | awk '
-  /^\/proc\// { pid=$1; sub(/^\/proc\//,"",pid); sub(/\/fd:?$/,"",pid); next }
-  { t = $0; sub(/^.* -> /, "", t); sub(/ \(deleted\)$/, "", t)
-    if (t ~ /^\/dev\/input\/event/) print pid }
-' | sort -u | while read p; do printf '%s ' "$(cat /proc/$p/comm 2>/dev/null)"; done)
-echo "readers=$r"
-# F5：x5pro 那族的读者可能是 mouse0(mousedev)，不是 event* —— 单独出键，不混进 readers，
-#     等实测确认后再决定灯在那一族怎么说话。
-m=$(echo "$L" | awk '
-  /^\/proc\// { pid=$1; sub(/^\/proc\//,"",pid); sub(/\/fd:?$/,"",pid); next }
-  { t = $0; sub(/^.* -> /, "", t); sub(/ \(deleted\)$/, "", t)
-    if (t ~ /^\/dev\/input\/mouse/) print pid }
-' | sort -u | while read p; do printf '%s ' "$(cat /proc/$p/comm 2>/dev/null)"; done)
-echo "mice=$m"
+# F1：触摸节点要精确等值匹配，event2 不可命中 event21。一次读完 fd 列表，
+# 只让命中的 PID 与类型进入排序。F5 的 mouse* 单列，不计入 event* 读者。
+ls -l /proc/[0-9]*/fd 2>/dev/null | awk -v pat="$real" -v pat2="$tp" '""" + _FD_MATCH_AWK + r"""' | sort -u | awk '""" + _FD_NAMES_AWK + r"""'
 echo "tp=$tp"
 cut -d' ' -f1 /proc/uptime | sed 's/^/uptime=/'
 # F3：目录不存在时发 core=-，**不是 0** —— "没采到"绝不许显示成"平安"（#30）

@@ -27,7 +27,7 @@ class BwrapView(QWidget):
             self.argv.extend(["--direct-init", direct_init])
         self.width_px, self.height_px = harness.panel(pack)
         self.frame_path = None
-        self.sequence = None
+        self.poll = bwrap_launch.FramePoll(self.width_px * self.height_px * 4)
         self.touch_down = False
         self.stopping = False
         self.messages = deque(maxlen=30)
@@ -63,7 +63,8 @@ class BwrapView(QWidget):
         layout.addWidget(self.status)
 
         self.timer = QTimer(self)
-        self.timer.setInterval(80)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.setInterval(self.poll.IDLE_MS)
         self.timer.timeout.connect(self._refresh)
         self.process = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
@@ -117,14 +118,13 @@ class BwrapView(QWidget):
         # 每次读完就放开文件，启动器退出时可立即清理 Windows 临时目录。
         try:
             with open(self.frame_path, "rb", buffering=0) as stream:
-                sequence = stream.read(8)
-                if sequence == self.sequence:
-                    return
-                pixels = bwrap_launch.frame_read(stream, self.width_px * self.height_px * 4)
+                pixels = self.poll.read(stream)
         except FileNotFoundError:
             return
+        interval = self.poll.interval_ms()
+        if interval != self.timer.interval():
+            self.timer.setInterval(interval)
         if pixels:
-            self.sequence = sequence
             self.canvas.set_frame(Frame(pixels, self.width_px, self.height_px,
                                         self.width_px * 4, "xrgb8888"))
 
@@ -143,6 +143,9 @@ class BwrapView(QWidget):
     def _touch(self, pos, down):
         x, y = mapper.screen_to_guest(pos.x(), pos.y(), self.canvas.transform())
         self.process.write(f"touch {x} {y} {down}\n".encode("ascii"))
+        self.poll.interact()
+        if self.timer.interval() != self.poll.ACTIVE_MS:
+            self.timer.setInterval(self.poll.ACTIVE_MS)
 
     def _finished(self, code, status):
         self._output()

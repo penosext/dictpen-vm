@@ -48,6 +48,9 @@ from .window_status import (Item, StatusBadge, StatusInput, _crop_tooltip, _diag
 class ActionsMixin:
     """电源/快照/重建/接管等动作与其对话框。"""
 
+    def _use_vnc(self) -> bool:
+        return self.cfg.get("connection.kind") == "vnc"
+
     def _start_clicked(self) -> None:
         if not self._packs:
             self._note(T.STATUS_NO_PACKS_LOG)
@@ -71,7 +74,7 @@ class ActionsMixin:
         threading.Thread(target=self._start_worker, args=(pack, scan), daemon=True).start()
 
     def _start_worker(self, pack: str, scan: bool) -> None:
-        rc, out = harness.start_vm(pack, scan=scan)
+        rc, out = harness.start_vm(pack, scan=scan, vnc=self._use_vnc())
         self.bridge.dpctl.emit(T.STATUS_ACTION_START_LOG, rc, out)
 
     def _fast_start_clicked(self) -> None:
@@ -91,7 +94,7 @@ class ActionsMixin:
         threading.Thread(target=self._fast_start_worker, args=(pack,), daemon=True).start()
 
     def _fast_start_worker(self, pack: str) -> None:
-        rc, out = harness.start_vm_fast(pack)
+        rc, out = harness.start_vm_fast(pack, vnc=self._use_vnc())
         self.bridge.dpctl.emit(T.STATUS_ACTION_FAST_START_LOG, rc, out)
 
     def _fast_save_clicked(self) -> None:
@@ -134,7 +137,7 @@ class ActionsMixin:
         self.act_restart.setEnabled(False)
 
         def work():
-            for label, rc, out in harness.restart_vm(pack):
+            for label, rc, out in harness.restart_vm(pack, vnc=self._use_vnc()):
                 self.bridge.dpctl.emit(label, rc, out)
 
         threading.Thread(target=work, daemon=True).start()
@@ -209,11 +212,11 @@ class ActionsMixin:
         if not ok:
             self.bridge.backup_failed.emit(reason)
             return
-        rc, out = harness.start_vm_fresh(pack, skip_backup=True)
+        rc, out = harness.start_vm_fresh(pack, skip_backup=True, vnc=self._use_vnc())
         self.bridge.dpctl.emit(T.STATUS_ACTION_REBUILD_STATE_LOG, rc, out)
 
     def _fresh_skip_work(self, pack: str) -> None:
-        rc, out = harness.start_vm_fresh(pack, skip_backup=True)
+        rc, out = harness.start_vm_fresh(pack, skip_backup=True, vnc=self._use_vnc())
         self.bridge.dpctl.emit(T.STATUS_ACTION_REBUILD_STATE_LOG, rc, out)
 
     def _fresh_backup_failed(self, reason: str) -> None:

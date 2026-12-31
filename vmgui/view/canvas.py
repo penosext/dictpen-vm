@@ -81,9 +81,7 @@ class Canvas(QWidget):
 
     def set_frame(self, frame: Frame) -> None:
         """分辨率/内容变化时更新；内容完全一致则跳过（省一次转换与重绘）。"""
-        old = self._frame
-        if (old is not None and old.width == frame.width and old.height == frame.height
-                and old.pixels == frame.pixels):
+        if self._frame is frame or self._frame == frame:
             return
         self._frame = frame
         self._image = scaling.to_qimage(frame)

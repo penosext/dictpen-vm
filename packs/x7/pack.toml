@@ -28,6 +28,11 @@ bpp      = 32
 cards = 2
 
 [adapt]
+# 快速快照只在首页稳定后保存。高度不含上下留边，分隔线坐标相对虚拟屏幕。
+snapshot_home = { height = 266, cuts = [401, 600, 780], joined = true }
+single_slot = "launcher"
+fast_swap   = true
+swap_mib    = 512
 hooks       = ["patches/fixup.sh"]              # 存储 shim 安装（Q109）
 touchbridge = "patches/touchbridge.pl"         # 鼠标 -> 触摸桥（uinput）
 cfg_overlay = "patches/cfg.json.overrides"     # 归零旋转/偏移 + 指向桥的节点
