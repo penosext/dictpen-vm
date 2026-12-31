@@ -1192,7 +1192,7 @@ def _build_fast_snapshot(pack_name, raw, fast, meta, work, *, for_miniapp=False)
             if not fast_snapshot.wait_for_desktop(work / "serial.log", capture, alive,
                                                   pack.xres, pack.yres, layout=layout,
                                                   settle=5 if for_miniapp else 15,
-                                                  check_a6_setup=for_miniapp and pack.name == "a6pro"):
+                                                  setup_pack=pack.name if for_miniapp else None):
                 return 1, "未确认稳定、完整的首页，已取消保存快照。"
         elif not _wait_for_miniapp(env):
             return 1, "客机里没等到 miniapp，快照没建（见 vm/fast-save.log）。"

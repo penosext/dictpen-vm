@@ -15,15 +15,21 @@ _LOGO = b"[test_start_up_time] show logo start"
 _HOME = b"[test_start_up_time] startup==home==finish"
 _DONE = b"[test_start_up_time] bootComplete"
 
-# Exact unmodified QMP raster of the A6 Pro's static “开始激活” dialog.
-# Other versions, partial frames and the vendor logo must keep waiting.
-_A6_SETUP = "66319bee77a2dfa6ff1547457b04bfe8cec6a2a4aeb09e05aeef50d87c423361"
+# Exact unmodified QEMU rasters of the static “开始激活” screen.
+# Unknown firmware, partial frames and the vendor logo must keep waiting.
+_SETUP = {
+    "a6pro": ("A6 Pro", 560, 170, "66319bee77a2dfa6ff1547457b04bfe8cec6a2a4aeb09e05aeef50d87c423361"),
+    "a7pro": ("A7 Pro", 640, 172, "d8c5581237870a8f94d9f269688ff1ed841578203ee0963bc3b2eb33af074eeb"),
+}
 
 
-def _a6_setup_frame(ppm):
-    header = b"P6\n560 170\n255\n"
-    return (len(ppm) == len(header) + 560 * 170 * 3 and ppm.startswith(header)
-            and hashlib.sha256(memoryview(ppm)[len(header):]).hexdigest() == _A6_SETUP)
+def _setup_frame(ppm, pack):
+    if pack not in _SETUP:
+        return False
+    _, width, height, digest = _SETUP[pack]
+    header = f"P6\n{width} {height}\n255\n".encode("ascii")
+    return (len(ppm) == len(header) + width * height * 3 and ppm.startswith(header)
+            and hashlib.sha256(memoryview(ppm)[len(header):]).hexdigest() == digest)
 
 
 def finished_startup(serial: bytes) -> bool:
@@ -85,7 +91,7 @@ def desktop_sample(ppm: bytes, width: int, height: int, layout=None) -> bytes:
 
 
 def wait_for_desktop(log, capture, alive, width, height, timeout=540, settle=15.0, *,
-                     layout=None, check_a6_setup=False):
+                     layout=None, setup_pack=None):
     """Read only this boot's private log. Require a settled, fully drawn desktop."""
     end = time.monotonic() + timeout
     data = b""
@@ -108,7 +114,12 @@ def wait_for_desktop(log, capture, alive, width, height, timeout=540, settle=15.
         current = frame = b""
         ready = (finished_startup(data) if layout is None
                  else b"### switch_root -> /mnt" in data and b"Kernel panic" not in data)
-        if caught_up and ready:
+        # A7 Pro also logs bootComplete on its setup page, without the home
+        # marker. Inspect that frame only to explain why saving cannot proceed.
+        inspect_setup = (not ready and setup_pack in _SETUP and layout is None
+                         and data.rfind(_EXIT) < data.rfind(_START) < data.rfind(_LOGO)
+                         < data.rfind(_DONE))
+        if caught_up and (ready or inspect_setup):
             # An entire supervised restart can fit between two samples. Identical
             # pixels cannot carry the previous app's settle time into a new one.
             start = _START if layout is None else b"### switch_root -> /mnt"
@@ -118,17 +129,18 @@ def wait_for_desktop(log, capture, alive, width, height, timeout=540, settle=15.
                 setup_since = None
             try:
                 frame = capture()
-                current = desktop_sample(frame, width, height, layout)
+                if ready:
+                    current = desktop_sample(frame, width, height, layout)
             except FileNotFoundError:
                 pass
-        if check_a6_setup and not current and _a6_setup_frame(frame):
+        if setup_pack in _SETUP and not current and _setup_frame(frame, setup_pack):
             # A transient prompt can disappear during a normal boot. Don't
             # count missing samples or host sleep towards the 20 seconds.
             now = time.monotonic()
             if setup_since is None or now - last_setup > 3:
                 setup_since = now
             elif now - setup_since >= 20:
-                raise ValueError("A6 Pro 持续显示“开始激活”，未进入 MiniApp 桌面。"
+                raise ValueError(f"{_SETUP[setup_pack][0]} 持续显示“开始激活”，未进入 MiniApp 桌面。"
                                  "请先正常冷启动并完成初始化，关机后再制作开发快照。")
             last_setup = now
         else:

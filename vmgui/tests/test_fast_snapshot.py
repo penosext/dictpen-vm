@@ -171,18 +171,24 @@ class TestFastReadiness(unittest.TestCase):
         self.assertTrue(fast.has_vm_state(info(1234), "ready"))
 
 
-class TestA6Setup(unittest.TestCase):
-    def test_detection_needs_an_exact_frame(self):
-        raw = bytes(560 * 170 * 3)
-        image = b"P6\n560 170\n255\n" + raw
-        self.assertFalse(fast._a6_setup_frame(image))
-        with mock.patch.object(fast, "_A6_SETUP", fast.hashlib.sha256(raw).hexdigest()):
-            self.assertTrue(fast._a6_setup_frame(image))
-            for damaged in (image[:-1], image + b"\n", image[:-1] + b"x",
-                            image.replace(b"560 170", b"170 560")):
-                self.assertFalse(fast._a6_setup_frame(damaged))
+class TestSetupScreen(unittest.TestCase):
+    def test_detection_needs_an_exact_frame_for_the_right_pack(self):
+        for name, w, h in (("a6pro", 560, 170), ("a7pro", 640, 172)):
+            with self.subTest(name=name):
+                raw = bytes(w * h * 3)
+                image = f"P6\n{w} {h}\n255\n".encode() + raw
+                self.assertFalse(fast._setup_frame(image, name))
+                entry = (name, w, h, fast.hashlib.sha256(raw).hexdigest())
+                with mock.patch.dict(fast._SETUP, {name: entry}):
+                    self.assertTrue(fast._setup_frame(image, name))
+                    for other in ("a6pro", "a7pro", "a7p", None):
+                        if other != name:
+                            self.assertFalse(fast._setup_frame(image, other))
+                    for damaged in (image[:-1], image + b"\n", image[:-1] + b"x",
+                                    image.replace(f"{w} {h}".encode(), f"{h} {w}".encode())):
+                        self.assertFalse(fast._setup_frame(damaged, name))
 
-    def wait(self, capture, *, enabled=True, timeout=27, tick=None):
+    def wait(self, capture, *, enabled=True, timeout=27, tick=None, serial=None):
         self.now = 0
         layout = {"height": 48, "cuts": [32, 64]}
 
@@ -193,12 +199,15 @@ class TestA6Setup(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "serial"
-            log.write_bytes(b"### switch_root -> /mnt")
+            log.write_bytes(serial if serial is not None else b"### switch_root -> /mnt")
+            self.log = log
+            pack = "a7pro" if serial is not None else "a6pro"
             with mock.patch.object(fast.time, "monotonic", side_effect=lambda: self.now), \
                  mock.patch.object(fast.time, "sleep", side_effect=sleep), \
-                 mock.patch.object(fast, "_a6_setup_frame", side_effect=lambda data: data == b"setup"):
+                 mock.patch.object(fast, "_setup_frame", side_effect=lambda data, p: p == pack and data == b"setup"):
                 return fast.wait_for_desktop(log, capture, lambda: True, 96, 48, timeout,
-                                             settle=1.5, layout=layout, check_a6_setup=enabled)
+                                             settle=1.5, layout=layout if serial is None else None,
+                                             setup_pack=pack if enabled else None)
 
     def test_only_development_save_can_end_early(self):
         with self.assertRaisesRegex(ValueError, "开始激活"):
@@ -206,6 +215,45 @@ class TestA6Setup(unittest.TestCase):
         self.assertEqual(self.now, 20)
         self.assertFalse(self.wait(lambda: b"setup", enabled=False))
         self.assertEqual(self.now, 27)
+
+    def test_a7pro_boot_complete_without_home_only_checks_for_setup(self):
+        serial = FINAL.replace(fast._HOME, b"")
+        with self.assertRaisesRegex(ValueError, "A7 Pro 持续显示"):
+            self.wait(lambda: b"setup", serial=serial)
+        self.assertEqual(self.now, 20)
+        # Even a pixel-perfect set of cards cannot substitute for the home marker.
+        self.assertFalse(self.wait(lambda: CARDS, serial=serial))
+        capture = mock.Mock(return_value=b"setup")
+        self.assertFalse(self.wait(capture, serial=serial, enabled=False))
+        capture.assert_not_called()
+
+    def test_a7pro_setup_checks_wait_for_a_live_boot(self):
+        capture = mock.Mock(return_value=b"setup")
+        for serial in (fast._DONE, fast._START + fast._LOGO, FINAL + fast._EXIT,
+                       FINAL + fast._EXIT + fast._START + fast._LOGO):
+            self.assertFalse(self.wait(capture, serial=serial))
+        capture.assert_not_called()
+
+    def test_a7pro_restart_does_not_reuse_setup_time(self):
+        serial = FINAL.replace(fast._HOME, b"")
+
+        def tick():
+            if self.now == 12:
+                with self.log.open("ab") as log:
+                    log.write(fast._EXIT + serial)
+
+        self.assertFalse(self.wait(lambda: b"setup", serial=serial, tick=tick))
+
+    def test_a7pro_delayed_home_can_still_be_saved(self):
+        serial = FINAL.replace(fast._HOME, b"")
+
+        def tick():
+            if self.now == 17:
+                with self.log.open("ab") as log:
+                    log.write(fast._HOME + fast._DONE)
+
+        self.assertTrue(self.wait(lambda: b"setup" if self.now < 17 else CARDS,
+                                  serial=serial, tick=tick))
 
     def test_transient_prompt_can_reach_the_desktop(self):
         self.assertTrue(self.wait(lambda: b"setup" if self.now < 19 else CARDS))
