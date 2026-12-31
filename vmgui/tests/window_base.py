@@ -40,6 +40,7 @@ STUB_NAMES = ("packs_state", "panel", "vm_running", "current_pack",
 # 跨命名空间的桩必须按这份清单逐个盖（见 RuntimeStubs）。
 CONSOLE_MODULES = (
     "vmgui.console.window", "vmgui.console.window_bwrap",
+    "vmgui.console.window_developer", "vmgui.console.miniapp_dialog",
     "vmgui.console.window_status", "vmgui.console.window_toolbar",
     "vmgui.console.window_actions", "vmgui.console.window_view",
     "vmgui.console.window_const", "vmgui.console.window_pure",
@@ -54,7 +55,7 @@ CONSOLE_MODULES = (
 # need_all=976、need_dev=728）。宽度表测试全部改为注入这张表，不再依赖
 # 跑测试的机器装了什么字体。
 REAL_TOOLBAR_WIDTHS = {
-    "btn_pack": 79, "btn_start": 63, "act_fast": 73, "act_fast_save": 73,
+    "btn_pack": 79, "btn_start": 63, "act_develop": 86, "act_fast": 73, "act_fast_save": 73,
     "btn_stop": 47, "act_restart": 47, "act_escape": 47, "home": 56,
     "vol_down": 60, "vol_up": 60, "act_shot": 47, "chk_pause": 73,
     "btn_zoom": 77, "act_terminal": 47, "act_drawer": 72, "spacer": 0,

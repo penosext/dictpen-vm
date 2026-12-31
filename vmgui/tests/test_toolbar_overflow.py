@@ -28,16 +28,17 @@ from vmgui.tests.window_base import (REAL_TOOLBAR_WIDTHS,  # noqa: E402
                                      WindowTestBase)
 
 # 工具条里的“可命名项”按视觉顺序排列（分隔线与右侧读数不在表里）。
-ITEM_NAMES = ("btn_pack", "btn_start", "act_fast", "act_fast_save",
+ITEM_NAMES = ("btn_pack", "btn_start", "act_develop", "act_fast", "act_fast_save",
               "btn_stop", "act_restart", "act_escape", "home", "vol_down",
               "vol_up", "act_shot", "chk_pause", "btn_zoom", "act_terminal",
               "act_drawer")
 
-ALWAYS = ("btn_pack", "btn_start", "btn_stop", "act_terminal", "act_drawer")
+ALWAYS = ("btn_pack", "btn_start", "act_develop", "btn_stop", "act_terminal", "act_drawer")
 
 TEXTS = {
     "btn_pack": "固件包 p5",
     "btn_start": "启动",
+    "act_develop": "小程序开发",
     "act_fast": "快速启动",
     "act_fast_save": "保存快照",
     "btn_stop": "关机",
@@ -65,14 +66,14 @@ GROUPS = (
 # WIDE = 每项 ×1.3，只改宽度、不变式不变。
 CASES_REAL = {
     900: {"act_escape", "home", "vol_down", "vol_up"},
-    1024: set(),
+    1024: {"act_escape", "home", "vol_down", "vol_up"},
     1280: set(),
     1920: set(),
 }
 CASES_WIDE = {
     900: {"act_escape", "home", "vol_down", "vol_up", "btn_zoom",
           "act_shot", "chk_pause"},
-    1024: {"act_escape", "home", "vol_down", "vol_up"},
+    1024: {"act_escape", "home", "vol_down", "vol_up", "btn_zoom", "act_shot", "chk_pause"},
     1280: {"act_escape", "home", "vol_down", "vol_up"},
     1920: set(),
 }

@@ -43,6 +43,7 @@ from .terminal_panel import TerminalPanel
 from bwrap_launch import DIRECT_INIT_PACKS
 
 from .window_bwrap import BwrapMixin
+from .window_developer import DeveloperMixin
 from .window_status import StatusMixin
 from .window_toolbar import ToolbarMixin
 from .window_actions import ActionsMixin
@@ -70,6 +71,8 @@ class UiBridge(QObject):
     decision = Signal(object)
     dpctl = Signal(str, int, str)
     miniapp_started = Signal(int, str)
+    dev_line = Signal(object, str)
+    dev_exit = Signal(object, int, str)
     shell = Signal(str, int, str)
     file_op = Signal(str, int, str)
     space = Signal(int, str)
@@ -80,7 +83,7 @@ class UiBridge(QObject):
     backup_failed = Signal(str)           # 重建前备份失败（原因）
 
 
-class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMixin, PagesCommonMixin, SerialMixin, CommandMixin, FilesMixin, MachineMixin, BluetoothMixin, SoundMixin, QMainWindow):
+class ConsoleWindow(BwrapMixin, DeveloperMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMixin, PagesCommonMixin, SerialMixin, CommandMixin, FilesMixin, MachineMixin, BluetoothMixin, SoundMixin, QMainWindow):
     """控制台主窗口：装配 + 生命周期（其余方法在各自的 mixin 里）。"""
 
     def __init__(self, cfg, session, pack: Optional[str] = None,
@@ -119,6 +122,7 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
         # "连上了但没画面"在界面里是同一句话 —— 见 `_note_flags` 的 `no-frame` 分支。
         self._sess_state = ""
         self._busy = False
+        self._init_developer()
         self._readonly = False
         self._bwrap_view = None
         self._close_after_bwrap = False
@@ -179,6 +183,8 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
         self.bridge.shot.connect(self._on_shot)
         self.bridge.decision.connect(self._on_decision)
         self.bridge.dpctl.connect(self._on_dpctl)
+        self.bridge.dev_line.connect(self._on_dev_line)
+        self.bridge.dev_exit.connect(self._on_dev_exit)
         self.bridge.miniapp_started.connect(self._on_miniapp_started)
         self.bridge.shell.connect(self._on_shell)
         self.bridge.file_op.connect(self._on_file_op)
@@ -407,7 +413,7 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
         后台线程读、在 UI 线程写同一份"上次的桥/持有者 pid" —— 那是数据竞争。
         宁可少采一轮，也不要两轮同时改状态。
         """
-        if self._probe_busy or self._minimized:
+        if self._probe_busy or self._minimized or self._saving_snapshot:
             return
         self._probe_busy = True
         threading.Thread(target=self._probe_worker, name="probe", daemon=True).start()
@@ -417,7 +423,9 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
             pr = P.collect(harness.probe_transport)
             other = harness.qmp_owner(exclude_pid=os.getpid())
             sig = R.Signals(
-                packs=harness.packs(),
+                # 首次只检查文件是否存在，在探针线程内等这次扫描完成。
+                # 否则首轮总会拿到空表，启动按钮要再等一轮定时器。
+                packs=harness.packs(refresh=not harness.packs_known()),
                 packs_known=harness.packs_known(),
                 pack=self.pack or "",
                 vm_running=harness.vm_running(),
@@ -435,6 +443,8 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
             self._probe_busy = False
 
     def _on_decision(self, payload) -> None:
+        if self._saving_snapshot:
+            return
         sig, pr = payload
         dec = R.decide(sig)
         # 本轮的记忆写回（F4：桥记**集合**；#25 的 pid 事件只作信息位）
@@ -464,6 +474,7 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
             self.empty.set_content(self._empty_content(dec))
             self.stack.setCurrentWidget(self.empty)
         self.act_start.setEnabled(self._can_start(dec))
+        self._developer_button(self._can_start(dec))
         running = dec.view not in (R.VIEW_VM_DOWN, R.VIEW_NO_PACK)
         if hasattr(self, "terminal_panel"):
             self.terminal_panel.set_vm_running(running)
@@ -492,7 +503,7 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
         self._note_flags(dec)
 
     def _can_start(self, dec: R.Decision) -> bool:
-        if self._busy:
+        if self._busy or self._dev_job is not None:
             return False
         if dec.view in (R.VIEW_NONE, R.VIEW_BOOTING, R.VIEW_QMP_BUSY):
             return False                    # VM 已经在跑（哪怕画不出来 / 被别的实例占着）
@@ -741,6 +752,8 @@ class ConsoleWindow(BwrapMixin, StatusMixin, ToolbarMixin, ActionsMixin, ViewMix
             job.cancel()
         if hasattr(self, "terminal_panel"):
             self.terminal_panel.shutdown()
+        self._stop_developer()
+        self._resume_display = False
         self.session.stop()
         harness.release_console_pid()
         super().closeEvent(event)

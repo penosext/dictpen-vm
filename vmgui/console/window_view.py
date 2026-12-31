@@ -62,6 +62,10 @@ class ViewMixin:
         self._last_frame_t = now
         self._gap_discard = False
         self.canvas.set_frame(frame)
+        # 启动中的首帧不依赖 SSH 探针。拿到画面就可以操作。
+        if (self._decision is not None and self._decision.view == R.VIEW_BOOTING
+                and self.stack.currentWidget() is self.empty):
+            self.stack.setCurrentWidget(self.canvas)
         # 机型文件、进程状态和窗口布局与每帧的像素无关。首帧、切包和
         # 分辨率变化立即处理，其余时间每秒复核，保留外部修改裁剪声明的能力。
         if refit or now >= self._frame_check_at:

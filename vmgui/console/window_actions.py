@@ -52,6 +52,8 @@ class ActionsMixin:
         return self.cfg.get("connection.kind") == "vnc"
 
     def _start_clicked(self) -> None:
+        if self._busy or self._dev_job is not None:
+            return
         if not self._packs:
             self._note(T.STATUS_NO_PACKS_LOG)
             return
@@ -117,15 +119,18 @@ class ActionsMixin:
         if box.clickedButton() is not ok:
             self._note(T.STATUS_SAVE_CANCELLED_STATE)
             return
-        self._busy = True
-        self.act_fast_save.setEnabled(False)
+        self._begin_snapshot()
         threading.Thread(target=self._fast_save_worker, args=(pack,), daemon=True).start()
 
-    def _fast_save_worker(self, pack: str) -> None:
-        rc, out = harness.save_fast(pack)
+    def _fast_save_worker(self, pack: str, *, for_miniapp=False, force=True) -> None:
+        try:
+            rc, out = harness.save_fast(pack, for_miniapp=for_miniapp, force=force)
+        except Exception as exc:
+            rc, out = 1, str(exc)
         self.bridge.dpctl.emit(T.STATUS_ACTION_SAVE_SNAPSHOT_LOG, rc, out)
 
     def _stop_clicked(self) -> None:
+        self._stop_developer()
         self._busy = True
         threading.Thread(target=lambda: self.bridge.dpctl.emit(T.STATUS_ACTION_STOP_LOG, *harness.stop_vm()),
                          daemon=True).start()
@@ -133,6 +138,7 @@ class ActionsMixin:
     def _restart_clicked(self) -> None:
         """重启：**看得见两步**（决策 #71）—— 每一步都进「命令」格，不藏起来。"""
         pack = self.pack
+        self._stop_developer()
         self._busy = True
         self.act_restart.setEnabled(False)
 
@@ -144,6 +150,7 @@ class ActionsMixin:
 
     def _cut_clicked(self) -> None:
         """立即断电（`dpctl down --force`）：不请 guest 关机，直接收进程。"""
+        self._stop_developer()
         self._busy = True
         threading.Thread(target=lambda: self.bridge.dpctl.emit(
             T.STATUS_ACTION_CUT_POWER_LOG, *harness.stop_vm(force=True)), daemon=True).start()
@@ -240,6 +247,8 @@ class ActionsMixin:
 
     def _on_dpctl(self, action: str, rc: int, out: str) -> None:
         self._busy = False
+        if self._saving_snapshot and action == T.STATUS_ACTION_SAVE_SNAPSHOT_LOG:
+            self._end_snapshot(rc, out)
         self._log_append(f"$ {action}  (rc={rc})\n{out.strip()[-2000:]}")
         self._note(T.status_power_action_done(action, rc))
         pending, self._pending_pack = self._pending_pack, ""

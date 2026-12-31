@@ -781,9 +781,62 @@ def start_vm_fast(pack: Optional[str], *, vnc: bool = False) -> tuple[int, str]:
     return run_dpctl(args, timeout=180)
 
 
-def save_fast(pack: Optional[str]) -> tuple[int, str]:
+class MiniAppJob:
+    """管理本次 dpctl 的输入管道。关闭它只停监视，QEMU 仍由关机入口管理。"""
+
+    def __init__(self, pack, options, *, vnc=False):
+        self.vnc = vnc
+        self.args = ["up", "--display", _display(vnc), "--fast", "--no-scan",
+                     "--pack", pack, *options]
+        self.watching = "--until-eof" in options
+        self._lock = threading.Lock()
+        self._pipe = None
+        self.stopped = False
+
+    def stop(self):
+        with self._lock:
+            self.stopped = True
+            if self._pipe is not None:
+                try:
+                    self._pipe.close()
+                except OSError:
+                    pass
+                self._pipe = None
+
+    def run(self, line):
+        ok, note = preflight_start(self.vnc)
+        if not ok:
+            return 1, note
+        try:
+            with self._lock:
+                if self.stopped:
+                    return 0, ""
+                proc = subprocess.Popen(_argv(self.args), cwd=ROOT, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                self._pipe = proc.stdin
+            last = ""
+            try:
+                for data in proc.stdout:
+                    text = data.decode("utf-8", "replace").rstrip()
+                    if text:
+                        last = text
+                        line(text)
+                return proc.wait(), last
+            finally:
+                self.stop()
+                proc.stdout.close()
+                proc.wait()
+        except OSError as exc:
+            return 1, T.status_launch_failed(exc)
+
+
+def save_fast(pack: Optional[str], *, for_miniapp=False, force=True) -> tuple[int, str]:
     """复制关机状态盘并保存可用的首页，给转换、启动和写入分别留出时间。"""
-    args = ["fast", "save", "--force"]
+    args = ["fast", "save"]
+    if force:
+        args.append("--force")
+    if for_miniapp:
+        args.append("--for-miniapp")
     if pack:
         args += ["--pack", pack]
     return run_dpctl(args, timeout=1980)

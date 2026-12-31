@@ -75,7 +75,7 @@ DIALOG_MIN_WIDTH = 480
 OVERFLOW_GROUPS = (("act_escape", "home", "vol_down", "vol_up"),
                    ("btn_zoom", "act_shot", "chk_pause"),
                    ("act_fast", "act_fast_save", "act_restart"))
-ALWAYS_VISIBLE = ("btn_pack", "btn_start", "btn_stop", "act_terminal", "act_drawer")
+ALWAYS_VISIBLE = ("btn_pack", "btn_start", "act_develop", "btn_stop", "act_terminal", "act_drawer")
 SHELL_PLACEHOLDER = T.CMD_SHELL_PLACEHOLDER
 SHELL_INPUT_PLACEHOLDER = T.CMD_SHELL_INPUT_PLACEHOLDER
 FILE_DEFAULT_DIR = "/userdata"

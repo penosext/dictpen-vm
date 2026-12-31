@@ -182,7 +182,7 @@ class TestLaunchMenu(BwrapTestBase):
             self.assertNotIn(name, win._tb_order)
             self.assertNotIn(name, win._tb_actions)
 
-    def test_width_table_is_unchanged(self):
+    def test_bwrap_uses_shared_toolbar_width_table(self):
         for width, collapsed in CASES_REAL.items():
             win = self.window(width=width, height=700)
             win._update_overflow()
@@ -190,7 +190,7 @@ class TestLaunchMenu(BwrapTestBase):
             visible = {n for n in ITEM_NAMES
                        if n in win._tb_actions and win._tb_actions[n] in present}
             self.assertEqual(set(ITEM_NAMES) - visible, collapsed,
-                             f"{width} px 的收起集合与合并前不一致")
+                             f"{width} px 的收起集合与工具栏布局不一致")
 
 
 class TestBwrapLifecycle(BwrapTestBase):

@@ -92,6 +92,9 @@ class ToolbarMixin:
         # 2) 启动（分裂）→ 快速启动 → 保存快照 → 关机（分裂）→ 重启
         self._build_start_button()
         put_widget("btn_start", self.btn_start)
+        self.act_develop = self._tb_action("小程序开发", self._developer_clicked)
+        self._developer_button(False)
+        put("act_develop", self.act_develop)
         self.act_fast = self._tb_action(T.TB_FAST_BTN, self._fast_start_clicked)
         self.act_fast.setToolTip(T.TIP_FAST_TIP)
         put("act_fast", self.act_fast)
@@ -517,6 +520,7 @@ class ToolbarMixin:
         if box.clickedButton() is not ok:
             self._note(T.status_switch_cancelled(cur))
             return
+        self._stop_developer()
         self._pending_pack = name
         self._busy = True
         self.act_start.setEnabled(False)

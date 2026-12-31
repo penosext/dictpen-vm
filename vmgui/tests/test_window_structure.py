@@ -29,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULES = (
     "vmgui.console.window",
     "vmgui.console.window_bwrap",
+    "vmgui.console.window_developer",
+    "vmgui.console.miniapp_dialog",
     "vmgui.console.window_const",
     "vmgui.console.window_pure",
     "vmgui.console.window_status",
@@ -49,6 +51,10 @@ MIXINS = (
     ("vmgui.console.window_bwrap", "BwrapMixin", (
         "_start_bwrap", "_on_bwrap_finished", "_choose_amr",
         "_start_miniapp_clicked", "_start_miniapp_worker", "_on_miniapp_started")),
+    ("vmgui.console.window_developer", "DeveloperMixin", (
+        "_init_developer", "_developer_button", "_lock_start", "_dev_message",
+        "_developer_clicked", "_prepare_developer", "_begin_snapshot", "_end_snapshot",
+        "_launch_developer", "_on_dev_line", "_on_dev_exit", "_stop_developer")),
     ("vmgui.console.window_status", "StatusMixin", (
         "_refresh_rate_label", "_set_rate", "_build_status", "_status_input",
         "_reset_badges", "_fill_badges", "_render_status", "_status_groups",
@@ -116,7 +122,7 @@ KEEP = (
 )
 
 EXPECTED_MRO = (
-    "ConsoleWindow", "BwrapMixin", "StatusMixin", "ToolbarMixin",
+    "ConsoleWindow", "BwrapMixin", "DeveloperMixin", "StatusMixin", "ToolbarMixin",
     "ActionsMixin", "ViewMixin", "PagesCommonMixin", "SerialMixin",
     "CommandMixin", "FilesMixin", "MachineMixin", "BluetoothMixin",
     "SoundMixin", "QMainWindow",
@@ -146,6 +152,8 @@ SIGNAL_SLOTS = (
     'UiBridge|Signal|decision(PyObject)',
     'UiBridge|Signal|dpctl(QString,int,QString)',
     'UiBridge|Signal|miniapp_started(int,QString)',
+    'UiBridge|Signal|dev_line(PyObject,QString)',
+    'UiBridge|Signal|dev_exit(PyObject,int,QString)',
     'UiBridge|Signal|shell(QString,int,QString)',
     'UiBridge|Signal|file_op(QString,int,QString)',
     'UiBridge|Signal|space(int,QString)',

@@ -139,6 +139,10 @@ QLineEdit { background: @bg_sunken; color: @text; border: 2px solid @border_cont
             border-radius: 6px; padding: @sp_8 @sp_12; font-family: @mono;
             font-size: @fs_small; margin: @sp_8; min-height: @control_min; }
 QLineEdit:disabled { color: @text_disabled; border-color: @hairline_off; }
+QDialog#miniappDevelopment QLineEdit { margin: 0; padding: @sp_4 @sp_8; }
+QDialog#miniappDevelopment QPushButton { padding: @sp_4 @sp_12; }
+QDialog#miniappDevelopment QCheckBox::indicator:checked {
+    background: @accent; border-color: @accent; }
 
 /* ---- 列表 / 滑杆：深色底上的默认件也要跟着皮肤走 ---- */
 QListWidget { background: @bg_sunken; color: @text; border: 1px solid @hairline;
