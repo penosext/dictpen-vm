@@ -247,6 +247,33 @@ class TestSshPtySessionFake(unittest.TestCase):
         self.assertIs(ok, True)
         s.close()
 
+    def test_close_during_connect_releases_late_handles(self):
+        ready, errors, closed = [], [], []
+        entered, resume = threading.Event(), threading.Event()
+        client, channel = FakeClient(), FakeChannel()
+
+        def delayed(cols, rows):
+            entered.set()
+            self.assertTrue(resume.wait(3))
+            return client, channel
+
+        session = SshPtySession(port=2222, keys=["a"], connect=delayed,
+                                on_close=closed.append)
+        worker = session.start_async(80, 24, lambda: ready.append(True), errors.append)
+        try:
+            self.assertTrue(entered.wait(2))
+            session.close()
+        finally:
+            resume.set()
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(client.closed and channel.closed)
+        self.assertEqual(ready, [])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(closed, ["closed"])
+        self.assertIsNone(session._reader)
+        self.assertIsNone(session._writer)
+
     def test_start_async(self):
         client, ch = FakeClient(), FakeChannel()
 

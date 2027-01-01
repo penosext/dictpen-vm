@@ -311,11 +311,13 @@ class TerminalPanel(QWidget):
 
     def _next_retry_delay(self) -> float:
         index = self._retry_index
-        self._retry_index += 1
         if index < len(RETRY_DELAYS):
             delay = RETRY_DELAYS[index]
         else:
             delay = RETRY_DELAYS[-1] * (2 ** (index - len(RETRY_DELAYS) + 1))
+        # 到上限后停止增大指数，避免长时间离线时浮点溢出。
+        if delay < RETRY_MAX_S:
+            self._retry_index += 1
         return min(RETRY_MAX_S, delay)
 
     def _schedule_retry(self) -> None:
@@ -480,12 +482,13 @@ class TerminalPanel(QWidget):
         self._teardown_session()
         elapsed = (self._clock() - self._connect_started_at
                    if self._connect_started_at is not None else 0.0)
-        if (kind == "not_running" and self._vm_running
+        # 手动模式没有下一次定时探测，失败时必须允许用户再点重连。
+        if (kind == "not_running" and self._vm_running and self._auto_connect_enabled()
                 and self._connect_started_at is not None
                 and elapsed < BOOT_GRACE_S):
             self._boot_waiting = True
             self._set_state("connecting")
-            if self._auto_connect_enabled() and self.isVisible():
+            if self.isVisible():
                 self._schedule_retry()
             return
         self._boot_waiting = False
@@ -554,13 +557,19 @@ class TerminalPanel(QWidget):
     # ---- 事件 --------------------------------------------------------- #
     def showEvent(self, event) -> None:                  # noqa: N802
         super().showEvent(event)
+        if self._shutting_down:
+            return
         self.refresh_pack()
         self._update_overflow()
         if not self._vm_timer.isActive():
             self._vm_timer.start()
-        if (self._vm_running and self._auto_connect_enabled()
-                and self.state in ("no_vm", "closed", "failed")):
-            self._start_auto_connect()
+        if self._vm_running and self._auto_connect_enabled():
+            if self._boot_waiting and self.state == "connecting":
+                # 收起面板会停掉重试计时器。恢复时保留本次开机等待的起点。
+                if not self._retry_timer.isActive():
+                    self._schedule_retry()
+            elif self.state in ("no_vm", "closed", "failed"):
+                self._start_auto_connect()
 
     def hideEvent(self, event) -> None:                  # noqa: N802
         self._retry_timer.stop()

@@ -160,7 +160,7 @@ class TerminalView(QWidget):
     size_changed = Signal(int, int)
 
     _wake = Signal()
-    _closed_internal = Signal(str)
+    _closed_internal = Signal(int, str)
 
     def __init__(self, parent=None, model: Optional[TerminalModel] = None) -> None:
         super().__init__(parent)
@@ -170,6 +170,8 @@ class TerminalView(QWidget):
             model.set_on_input(self._model_input)
         self._session = None
         self._session_owner = False
+        self._attachment = 0
+        self._close_handler = None
         self._closed = False
         self._input_closed_notified = False
         self._frame: Optional[Frame] = None
@@ -252,7 +254,9 @@ class TerminalView(QWidget):
         self._session = session
         self._session_owner = True
         session.on_data = self._session_data
-        session.on_close = self._session_closed
+        attachment = self._attachment
+        self._close_handler = lambda reason: self._session_closed(attachment, reason)
+        session.on_close = self._close_handler
         # 会话可能还没连上；resize 会被 SshPtySession 记住，连上后补发。
         try:
             session.resize(*self._cells)
@@ -261,12 +265,15 @@ class TerminalView(QWidget):
         self._request_update()
 
     def detach(self) -> None:
+        # 即使已解绑，旧会话仍可能持有回调，或已将关闭信号排入 GUI 队列。
+        self._attachment += 1
         session = self._session
         if session is not None and self._session_owner:
             if getattr(session, "on_data", None) == self._session_data:
                 session.on_data = None
-            if getattr(session, "on_close", None) == self._session_closed:
+            if getattr(session, "on_close", None) is self._close_handler:
                 session.on_close = None
+        self._close_handler = None
         self._session = None
         self._session_owner = False
         self._pending = False
@@ -294,16 +301,18 @@ class TerminalView(QWidget):
             # 控件已 deleteLater：读线程继续来数据也不能把线程带走。
             return
 
-    def _session_closed(self, reason: str) -> None:
-        self._closed = True
+    def _session_closed(self, attachment: int, reason: str) -> None:
         try:
-            self._request_update()
-            self._closed_internal.emit(reason)
+            self._closed_internal.emit(attachment, reason)
         except RuntimeError:
             pass
 
-    def _on_closed_internal(self, reason: str) -> None:
+    def _on_closed_internal(self, attachment: int, reason: str) -> None:
+        if attachment != self._attachment:
+            return
+        self._closed = True
         try:
+            self._request_update()
             self.closed.emit(reason)
         except RuntimeError:
             pass

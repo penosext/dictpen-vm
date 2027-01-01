@@ -220,19 +220,30 @@ class SshPtySession(TerminalSession):
             raise SessionError("other", "会话已关闭：请新建 SshPtySession")
         if self._client is not None:
             raise SessionError("other", "会话已启动：不要重复调用 start()")
-        self._client, self._channel = self._open(int(cols), int(rows))
+        client, channel = self._open(int(cols), int(rows))
+        # 连接期间不能持锁。若面板已关闭，_finish 已经返回，迟到的句柄由本线程释放。
+        with self._lock:
+            cancelled = self._closed
+            if not cancelled:
+                self._client, self._channel = client, channel
+        if cancelled:
+            self._close_handles(client, channel)
+            raise SessionError("other", "连接完成前会话已关闭")
         self._size = (int(cols), int(rows))
         if self._requested_size and self._requested_size != self._size:
             self.resize(*self._requested_size)
         transport = getattr(self._client, "get_transport", lambda: None)()
         if transport is not None:
             transport.set_keepalive(KEEPALIVE_S)
-        self._writer = threading.Thread(target=self._write_loop,
-                                        name="term-ssh-writer", daemon=True)
-        self._writer.start()
-        self._reader = threading.Thread(target=self._read_loop,
-                                        name="term-ssh-reader", daemon=True)
-        self._reader.start()
+        with self._lock:
+            if self._closed:
+                raise SessionError("other", "连接完成前会话已关闭")
+            self._writer = threading.Thread(target=self._write_loop,
+                                            name="term-ssh-writer", daemon=True)
+            self._writer.start()
+            self._reader = threading.Thread(target=self._read_loop,
+                                            name="term-ssh-reader", daemon=True)
+            self._reader.start()
 
     def start_async(self, cols: int, rows: int,
                     on_ready: Optional[Callable[[], None]] = None,
@@ -331,18 +342,19 @@ class SshPtySession(TerminalSession):
             self._finished = True
             self._closed = True
         self._write_queue.put(None)
-        try:
-            if self._channel is not None:
-                self._channel.close()
-        except Exception:
-            pass
-        try:
-            if self._client is not None:
-                self._client.close()
-        except Exception:
-            pass
-        if self.on_close is not None:
-            self.on_close(reason)
+        self._close_handles(self._client, self._channel)
+        on_close = self.on_close
+        if on_close is not None:
+            on_close(reason)
+
+    @staticmethod
+    def _close_handles(client, channel) -> None:
+        for handle in (channel, client):
+            if handle is not None:
+                try:
+                    handle.close()
+                except Exception:
+                    pass
 
     def close(self) -> None:
         self._finish("closed")

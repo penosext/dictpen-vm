@@ -220,6 +220,56 @@ class TestPanelStateMachine(PanelBase):
         self.assertEqual(got, [1.0, 2.0, 3.0, 5.0, 10.0, 20.0, 40.0, 80.0,
                                120.0, 120.0])
 
+    def test_backoff_stays_capped_during_extended_downtime(self):
+        panel = self.make_panel()
+        for _ in range(1100):
+            delay = panel._next_retry_delay()
+        self.assertEqual(delay, TP.RETRY_MAX_S)
+
+    def test_manual_connect_can_retry_when_ssh_is_not_ready(self):
+        panel = self.make_panel(cfg=_Cfg(auto_connect=False))
+        self._owners = []
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.reconnect()
+            self.assertTrue(_wait_until(self.app, lambda: bool(panel.failure_kind)))
+            self.assertEqual(panel.state, "failed")
+            self.assertTrue(panel.reconnect_btn.isEnabled())
+            self.assertFalse(panel._retry_timer.isActive())
+            self._owners = [harness.PortOwner(4242, "qemu-system-aarch64")]
+            panel.reconnect()
+            self.assertTrue(_wait_until(self.app, lambda: panel.state == "connected"))
+
+    def test_reopening_waiting_panel_resumes_retry(self):
+        panel = self.make_panel()
+        self._owners = []
+        with mock.patch.object(harness, "vm_running", return_value=True):
+            panel.reconnect()
+            self.assertTrue(_wait_until(self.app, lambda: panel._boot_waiting))
+            panel.hide()
+            self.assertFalse(panel._retry_timer.isActive())
+            panel.show()
+            self.assertTrue(panel._retry_timer.isActive())
+            self._owners = [harness.PortOwner(4242, "qemu-system-aarch64")]
+            panel._retry_timer.stop()
+            panel._on_retry_timer()
+            self.assertTrue(_wait_until(self.app, lambda: panel.state == "connected"))
+        self.assertEqual(len(self.sessions), 1)
+
+    def test_late_close_does_not_disconnect_new_session(self):
+        panel = self.make_panel()
+        first, second = FakeSession(), FakeSession()
+        panel.view.attach_session(first)
+        late = first.on_close
+        first.simulate_close()
+        panel.view.attach_session(second)
+        panel._session = second
+        panel._set_state("connected")
+        late("old")
+        self.app.processEvents()
+        self.assertEqual(panel.state, "connected")
+        self.assertFalse(second.closed)
+        self.assertFalse(panel.view._closed)
+
     def test_auto_connect_disabled(self):
         panel = self.make_panel(cfg=_Cfg(auto_connect=False))
         with mock.patch.object(harness, "vm_running", return_value=True):
@@ -1186,12 +1236,14 @@ class TestCommandCancel(WindowTestBase):
 
     def test_cancel_kills_whole_process_tree_within_3s(self):
         win = self._window()
-        folder = tempfile.mkdtemp(prefix="t3-cancel-")
+        folder = self.enterContext(tempfile.TemporaryDirectory(prefix="t3-cancel-"))
         pid_file = os.path.join(folder, "child.pid")
+        # 文件刚创建时可能还没落下 PID。写完并关闭后再发布，保留原有取消时限。
         code = (
-            "import subprocess, sys, time; "
+            "from pathlib import Path; import subprocess, sys, time; "
             "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
-            f"open({pid_file!r}, 'w').write(str(p.pid)); "
+            f"tmp = Path({pid_file!r} + '.tmp'); "
+            f"tmp.write_text(str(p.pid), encoding='ascii'); tmp.replace({pid_file!r}); "
             "time.sleep(30)"
         )
         job_holder = []
@@ -1206,7 +1258,8 @@ class TestCommandCancel(WindowTestBase):
             win.shell_in.setText("sleep 30")
             win.shell_btn.click()
             self.assertTrue(self._wait_until(lambda: os.path.exists(pid_file), 5))
-            child_pid = int(open(pid_file, encoding="utf-8").read().strip())
+            with open(pid_file, encoding="ascii") as fp:
+                child_pid = int(fp.read().strip())
             job = job_holder[0]
             self.assertTrue(_pid_alive(job.pid))
             self.assertTrue(_pid_alive(child_pid))
