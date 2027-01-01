@@ -22,8 +22,6 @@
 ```bash
 sudo apt update
 sudo apt install qemu-system-arm qemu-utils openssh-client python3 python3-venv
-# 控制台 / 实时画面
-python3 -m pip install PySide6
 # PySide6 6.5+ 在部分 Ubuntu 上还需要：
 # sudo apt install libgl1 libxcb-cursor0 libxkbcommon-x11-0
 ```
@@ -35,15 +33,25 @@ python3 -m pip install PySide6
 
 ```bash
 sudo dnf install qemu-system-aarch64 qemu-img openssh-clients python3
-python3 -m pip install PySide6
 ```
 
 ### Arch
 
 ```bash
 sudo pacman -S qemu-system-aarch64 qemu-img openssh python
-python3 -m pip install PySide6
 ```
+
+### 控制台和小程序开发
+
+在项目根目录中创建虚拟环境并安装依赖。
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -r requirements.txt
+```
+
+重新打开终端后，先在项目目录运行 `. .venv/bin/activate`。控制台的「小程序开发」需要 SSH。源码构建另需 Node.js 和本机安装的 `aiot-vue-cli` 1.0.32，运行已有 AMR 可跳过这两项。操作见[开发指南](MiniApp开发.md)。已在 WHPX 启动的 Debian 13.8 x86_64 环境里用 QEMU 10.0.13 TCG 复测 A6 Pro 命令行，已有状态盘可创建开发快照、启动 AMR、换包和唤醒。Linux 图形控制台和物理宿主未测。见[验收记录](1.6.0验收.md#debian-13-上复测-a6-pro)。
 
 ### 可选工具
 

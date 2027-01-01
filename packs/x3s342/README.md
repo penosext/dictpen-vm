@@ -1,8 +1,7 @@
 # x3s342 —— YDPX3s / RK3566 / OS 3.4.2（miniapp 桌面）
 
 同板子的另一代固件。OS 2.8.65（旧版 native Qt 桌面）那套包曾移到仓库同级的
-`../vm-archive/x3s-2865`，**2026-10-25 按人要求删除**（与 `D:/download/ota` 一起清理，
-D 盘腾空间）。本包是 3.4.2，桌面由 miniapp（libfalcon + QuickJS）提供，
+`../vm-archive/x3s-2865`，已于 2026-10-25 移除。本包是 3.4.2，桌面由 miniapp（libfalcon + QuickJS）提供，
 和 x6pro / x7 / s7pro 同一条产品线。
 判定依据：`/usr/bin/runDictPen` 最后执行 `/usr/bin/miniapp`（旧 Qt 那行是注释），
 增量的 delete 清单删掉了 737 个旧 Qt 应用文件。
@@ -228,4 +227,3 @@ bullseye 的 `weston 9.0.0` 的 `libweston-desktop-9` 仍带 wl_shell。另外 w
   （见「实体键」）、存储页跟随状态盘（见「存储与设置」）、设置里能改熄屏时间（见「息屏」）。
 - 未做：power 与 head 两颗键的 by-path、真熄屏（缺背光节点）。
 - 按人定的范围不做：录音链路（假采集只到 `default` 消费者）、云端与设备身份。
-

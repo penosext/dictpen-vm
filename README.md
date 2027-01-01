@@ -2,7 +2,9 @@
 
 在 Windows 或 Linux 上用 QEMU 运行有道词典笔固件。Windows 无需 WSL。支持 A6 Pro、A7 Pro、A7P、P5、S6 Pro、S7 Pro、X3S342、X5 Pro、X6 Pro 和 X7。
 
-**最新发行版 1.5.0** · [下载 ZIP](https://github.com/penosext/dictpen-vm/releases/download/1.5.0/dictpen-vm-1.5.0.zip) · [SHA-256](https://github.com/penosext/dictpen-vm/releases/download/1.5.0/dictpen-vm-1.5.0.zip.sha256) · [发行说明与验收记录](docs/发布说明.md)
+**[1.6.0 正式版](https://github.com/penosext/dictpen-vm/releases/tag/1.6.0)** · [下载 ZIP](https://github.com/penosext/dictpen-vm/releases/download/1.6.0/dictpen-vm-1.6.0.zip) · [SHA-256](https://github.com/penosext/dictpen-vm/releases/download/1.6.0/dictpen-vm-1.6.0.zip.sha256) · [计数器 AMR](https://github.com/penosext/dictpen-vm/releases/download/1.6.0/dictpen-counter-1.6.0.amr)
+
+[整机 MiniApp 开发](docs/MiniApp开发.md) · [更新说明](docs/发布说明.md) · [整机验收和性能数据](docs/1.6.0验收.md)
 
 ## 最快上手
 
@@ -23,11 +25,21 @@ python -m pip install -r requirements.txt
 
 控制台打开后，点工具栏的「启动」并选择机型，即可启动整机。
 
+## 在固件里调试 MiniApp
+
+1.6.0 新增「小程序开发」。首次使用时先让所选机型正常启动到首页，再关机，点「小程序开发」→「创建开发快照」。此后从快照启动，修改代码时整机可以一直开着。
+
+- 有 AMR 文件时，选「运行 AMR」→「启动并监视」。外部工具更新文件后会自动重载。
+- 有源码时，选「从源码开发」→「载入计数器示例」，选择本机 `aiot-vue-cli` 1.0.32 的包目录并点「编译并启动」。点击 `Tap +1` 可检查触摸，修改 [index.vue](examples/counter/src/pages/index/index.vue) 并保存可检查重载。
+- 「停止重载」保留正在运行的整机。快照模式无声音，客机改动不会写回普通状态盘。SDK 需自行准备。[操作步骤与命令行](docs/MiniApp开发.md)
+
 ## 启动方式
 
 | 入口 | 用途 |
 |---|---|
 | 「启动」 | 默认整机模式，也可运行 `python scripts/dpctl.py up --pack s6pro`。 |
+| 「小程序开发」 | 从整机开发快照运行 AMR 或源码，支持保存后自动重载。 |
+| 「快速启动」 | 从已保存的快照恢复整机首页。 |
 | 「bwrap 快速启动」 | 打开固件首页。首次使用前，先用整机模式初始化同一机型并关机。 |
 | 「启动小程序」→「bwrap 内置」 | 在控制台安装并运行兼容的本地 AMR。 |
 | 「小程序连开」 | 在同一个打开的 bwrap 会话中换包。 |
