@@ -21,6 +21,7 @@ import argparse
 import fnmatch
 import hashlib
 import os
+import re
 import sys
 import zipfile
 
@@ -50,6 +51,8 @@ FORBIDDEN = [("id_*", "SSH 私钥"), ("*.pem", "证书/密钥"), ("*.key", "私�
              ("*.img", "固件镜像"), ("*.deb", "外部软件包"),
              ("*.cpio.gz", "构建产物"), ("state.img", "状态盘"),
              ("*.so", "固件派生的二进制")]
+# 编译时留下的 Windows 构建目录可能藏在 ELF 调试段中，命中时拒绝分发。
+BUILD_PATH = re.compile(rb"[A-Za-z]:[\\/](?:users|download)[\\/]", re.IGNORECASE)
 MAX_TOTAL = 8 << 20          # 代码+文档应当只有几百 KB；超过就说明混进了大文件
 
 
@@ -133,6 +136,10 @@ def self_check(files, dp, full=False):
         size = os.path.getsize(os.path.join(ROOT, rel))
         total += size
         base = os.path.basename(rel)
+        if full and base.startswith("libvm") and base.endswith(".so"):
+            with open(os.path.join(ROOT, rel), "rb") as f:
+                if BUILD_PATH.search(f.read()):
+                    problems.append(f"{rel} 含本机构建目录，请用相对路径重新构建")
         for pattern, why in FORBIDDEN:
             if full and pattern == "*.so":
                 continue

@@ -239,7 +239,7 @@ class TestConsoleWindow(unittest.TestCase):
         两条禁令：不许写"清除数据"这类抽象词；不许承诺可恢复。作用域必须写"只这一台"。
         """
         from vmgui.console.window import fresh_warning_text
-        txt = fresh_warning_text("a6pro", r"D:\download\vm\vm\state-a6pro.img", 512 * 1024 * 1024)
+        txt = fresh_warning_text("a6pro", r"D:\repo\vm\state-a6pro.img", 512 * 1024 * 1024)
         self.assertIn("state-a6pro.img", txt)
         self.assertIn("512\u00a0MiB", txt)
         self.assertIn("状态盘", txt)
@@ -1188,7 +1188,7 @@ class TestFileTransfer(unittest.TestCase):
         """
         from vmgui.console.window import amr_target
         self.assertEqual(amr_target(r"C:\repo\包 A.amr"), "/userdata/包 A.amr")
-        self.assertEqual(amr_target("D:/download/vm/包 A.amr"), "/userdata/包 A.amr")
+        self.assertEqual(amr_target("D:/repo/包 A.amr"), "/userdata/包 A.amr")
         self.assertEqual(amr_target(r"C:\x\y\miniapp.amr"), "/userdata/miniapp.amr")
 
     def test_install_quotes_the_remote_path_and_returns_the_command(self):

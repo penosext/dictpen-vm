@@ -25,6 +25,20 @@ class ReleasePackage(unittest.TestCase):
         self.assertTrue(package.wanted("packs/demo/patches/libdemo.so", {}, full=True))
         self.assertFalse(package.wanted("packs/demo/patches/libdemo.so", {}))
 
+    def test_full_package_rejects_build_paths_in_debug_data(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(package, "ROOT", tmp):
+            name = "packs/demo/patches/libvmstorage.so"
+            lib = Path(tmp) / name
+            lib.parent.mkdir(parents=True)
+            for directory in (b"Q:" + br"\Users\builder", b"Y:" + b"/Download/work"):
+                lib.write_bytes(b"\x7fELF\0" + directory + b"\0")
+                problems, _ = package.self_check([name], {}, full=True)
+                self.assertEqual(len(problems), 1)
+                self.assertIn(name, problems[0])
+                self.assertNotIn("builder", problems[0])
+            lib.write_bytes(b"\x7fELF\0./dictpen-vm\0")
+            self.assertEqual(package.self_check([name], {}, full=True)[0], [])
+
     def test_zip_contains_entrypoints_and_unix_mode(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
