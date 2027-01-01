@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import packlib
+from vmgui.tests.tiers import slow
 
 
 def local_shell():
@@ -189,6 +190,7 @@ class RuntimeStorage(unittest.TestCase):
                 packlib.Pack("test", {"adapt": adapt}, ".").env()
 
     @unittest.skipUnless(SHELL, "requires sh or Git for Windows")
+    @slow("多次运行真实 shell，核对启动器的分区查询及回退路径")
     def test_launcher_only_skips_a_recognized_slot_query(self):
         hook = (INIT.parent / "vm-storage.sh").read_text(encoding="utf-8")
         query = "/usr/bin/switchPartition > /dev/null 2>&1\n"
@@ -229,6 +231,7 @@ class RuntimeStorage(unittest.TestCase):
             self.assertIn(f"ADAPT_{key.upper()}=1\n".encode(), pack.env())
 
     @unittest.skipUnless(SHELL, "requires sh or Git for Windows")
+    @slow("多种启动配置分别执行固件存储钩子并核对脚本内容")
     def test_storage_hook_targets_only_known_vendor_commands(self):
         hook = (INIT.parent / "vm-storage.sh").read_text(encoding="utf-8")
         # 只在临时目录模拟 bind 的可见效果，不执行 mount 或任何固件命令。
@@ -266,6 +269,7 @@ mount() { [ "$1" = --bind ] && cp "$2" "$3"; }
                         self.assertEqual(adjusted, create * 2 + tail)
 
     @unittest.skipUnless(SHELL, "requires sh or Git for Windows")
+    @slow("在真实 shell 中分别执行两种容量和已启用、未启用交换文件的流程")
     def test_swap_setup_does_not_reenter_or_format_an_active_file(self):
         hook = (INIT.parent / "vm-storage.sh").read_text(encoding="utf-8")
         setup = "TARGET=.\nmount() { cp \"$2\" \"$3\"; }\n"
@@ -506,6 +510,7 @@ mount() {
 
 @unittest.skipUnless(SHELL, "requires sh or Git for Windows")
 class StateReclaim(unittest.TestCase):
+    @slow("对多组磁盘空间和交换文件条件逐轮执行 initramfs 清理脚本")
     def test_vendor_swap_reuse_and_disk_pressure(self):
         init = INIT.read_text(encoding="utf-8")
         start = init.index('if [ "$STATE_OK" = 1 ] &&')

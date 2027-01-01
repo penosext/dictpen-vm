@@ -46,6 +46,7 @@ class DevBootTest(unittest.TestCase):
         return session
 
     def test_exports_from_same_appliance_and_builds_direct_init(self):
+        self.assertEqual(bwrap_dev.LIMIT, 128 * 1024 * 1024)
         self.prime()
         session = self.session()
         folder = session.prepare()
@@ -139,6 +140,9 @@ class DevBootTest(unittest.TestCase):
         self.host.write_bytes(b"changed uncleanly")
         self.assertIsNone(self.session().prepare())
 
+    # 本例只检查缓存缺失和损坏，9 次导出均用小样本，避免申请超过 1 GiB 临时盘。
+    # 真实导出盘大小和跨块读写分别在完整导出与分块测试中核对。
+    @mock.patch.object(bwrap_dev, "LIMIT", 4096)
     def test_corrupt_or_missing_files_cannot_be_used(self):
         for name in (*bwrap_dev.FILES, "ready.json"):
             session = self.prime()
