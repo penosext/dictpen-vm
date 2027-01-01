@@ -67,6 +67,13 @@ class TestPackDeclaration(unittest.TestCase):
         self.assertEqual(H.ui_rect("p5"), {"x": 0, "y": 107, "w": 960, "h": 266})
         self.assertEqual(H.crop_for("p5"), P5_CROP)
 
+    def test_measured_desktop_and_miniapp_bands(self):
+        for pack, width, y, height in (("x6pro", 960, 107, 266), ("x3s342", 800, 113, 254)):
+            with self.subTest(pack=pack):
+                self.assertEqual(H.crop_for(pack), {
+                    "enabled": True, "x": 0, "y": y, "w": width, "h": height})
+                self.assertEqual(2 * y + height, 480)
+
     def test_missing_pack_means_no_crop(self):
         self.assertIsNone(H.ui_rect("no-such-pack"))
         self.assertFalse(H.crop_for("no-such-pack")["enabled"])

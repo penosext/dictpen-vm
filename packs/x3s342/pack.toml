@@ -36,6 +36,11 @@ xres     = 800
 yres     = 480
 rotation = 270
 bpp      = 32
+# 首页和计数器在 480 行帧中均居中显示。只裁控制台留边，触摸仍映射到客机原坐标。
+ui_x = 0
+ui_y = 113
+ui_w = 800
+ui_h = 254
 
 [audio]
 # 只挂 1 块卡：QEMU usb-audio 是 card0，patches/asound.conf.vm 把厂商那份里

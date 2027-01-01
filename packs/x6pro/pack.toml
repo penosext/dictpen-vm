@@ -17,6 +17,11 @@ xres = 960
 yres = 480
 rotation = 0
 bpp = 32
+# 首页和计数器在 480 行帧中均居中显示。只裁控制台留边，触摸仍映射到客机原坐标。
+ui_x = 0
+ui_y = 107
+ui_w = 960
+ui_h = 266
 
 [audio]                             # 厂商播放链路按 card 序号打开设备；
 cards = 2                           # 实测：只有 card0 时 SoundPlayer 报
