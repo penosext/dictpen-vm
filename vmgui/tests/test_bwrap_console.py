@@ -48,6 +48,17 @@ class FakeBwrapView(QWidget):
 
 
 class TestBwrapFailureDetail(unittest.TestCase):
+    def test_exit_139_suggests_full_vm_without_hiding_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "session.log"
+            log.write_text("firmware exited: 139\nPower down\n", encoding="utf-8")
+            detail = amr_failure_detail(log)
+            self.assertIn("firmware exited: 139", detail)
+            self.assertIn("开发快照", detail)
+            self.assertNotIn("Power down", detail)
+            log.write_text("firmware exited: 1\nPower down\n", encoding="utf-8")
+            self.assertNotIn("开发快照", amr_failure_detail(log))
+
     def test_guest_error_before_shutdown_is_visible(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "session.log"

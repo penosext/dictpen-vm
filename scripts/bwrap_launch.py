@@ -205,7 +205,11 @@ def amr_failure_detail(logpath):
         lines = source.read().decode(errors="replace").splitlines()
     for index in range(len(lines) - 1, -1, -1):
         if re.match(r"(?:[\w.]+(?:Error|Exception):|firmware exited:)", lines[index]):
-            return "\n".join(lines[max(0, index-10):index+1])
+            detail = "\n".join(lines[max(0, index-10):index+1])
+            if lines[index].strip() == "firmware exited: 139":
+                detail += ("\nAMR: bwrap 内的固件进程异常退出（139）。"
+                           "请先用整机正常启动到首页，再从「小程序开发」创建开发快照并运行 AMR。")
+            return detail
     messages = [line for line in lines if "AMR:" in line]
     return "\n".join((messages or lines)[-10:])
 
